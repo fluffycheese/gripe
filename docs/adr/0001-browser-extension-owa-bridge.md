@@ -1,0 +1,3 @@
+# Build a standalone Manifest V3 browser extension with a decoupled domain layer
+
+Corporate Microsoft 365 tenants restrict Microsoft Graph API access via admin consent and enforce MFA/Conditional Access inside the user's daily browser session, while the browser Same-Origin Policy blocks external web pages from inspecting or scripting an `outlook.cloud.microsoft` tab. Rather than running a separate Docker/Node.js web server bridged to an extension, we decided to package GRIPE as a standalone Manifest V3 browser extension (using a Side Panel controller for live Outlook Web sweeps, a full extension tab for viewing/printing reports, and direct `IndexedDB` storage) backed by a pure TypeScript `src/domain/` layer for offline unit testing and CLI execution.
