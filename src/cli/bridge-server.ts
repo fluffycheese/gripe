@@ -175,8 +175,11 @@ export async function invokeAgyCli(params: {
       args.push('--output-format', 'json', '--json-schema', schemaPath);
     }
 
+    const toolDirective = jsonSchema
+      ? 'Do not call any shell, file, or search tools. Call the finish tool immediately in your first turn with the structured output matching the JSON schema.'
+      : 'Do not call any tools or run any shell commands. Respond directly using only the prompt text below.';
     const fullInput = [
-      'Do not call any tools or run any shell commands. Respond directly using only the prompt text below.',
+      toolDirective,
       ...(systemInstruction && systemInstruction.trim() ? [systemInstruction.trim()] : []),
       prompt
     ].join('\n\n');
