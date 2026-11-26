@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "GRIPE - Outlook Web Investigation & Triage",
+  "version": "0.1.0",
+  "description": "Guided Response, Investigation & Parsing Extension for Outlook Web. Zero M365 admin consent required.",
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "scripting",
+    "storage",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://outlook.cloud.microsoft/*",
+    "https://outlook.office.com/*",
+    "https://outlook.live.com/*",
+    "http://127.0.0.1:43110/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://openrouter.ai/*",
+    "https://api.anthropic.com/*",
+    "https://api.openai.com/*",
+    "http://localhost:11434/*"
+  ],
+  "icons": {
+    "16": "assets/img/favicon/favicon-16x16.png",
+    "32": "assets/img/favicon/favicon-32x32.png",
+    "192": "assets/img/favicon/android-chrome-192x192.png",
+    "512": "assets/img/favicon/android-chrome-512x512.png"
+  },
+  "action": {
+    "default_title": "Open GRIPE Side Panel",
+    "default_icon": {
+      "16": "assets/img/favicon/favicon-16x16.png",
+      "32": "assets/img/favicon/favicon-32x32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}
