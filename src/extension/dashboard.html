@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GRIPE Dashboard &amp; Report Viewer</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon/favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="assets/img/favicon/favicon-16x16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/img/favicon/apple-touch-icon.png" />
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <header class="top-bar no-print">
+    <div class="top-bar-left">
+      <div class="brand-group">
+        <img class="brand-logo" src="assets/img/logo-transparent1.png" alt="GRIPE logo" width="30" height="30" />
+        <div class="brand-title-wrap">
+          <span class="brand-wordmark">GRIPE</span>
+          <span class="brand-subtitle">Investigation Report Viewer</span>
+        </div>
+      </div>
+
+      <div class="inv-controls">
+        <select id="invSelect" class="inv-select" aria-label="Select Investigation"></select>
+        <button id="newInvBtn" class="btn btn-sm btn-secondary" type="button">+ New</button>
+        <button id="deleteInvBtn" class="btn btn-sm btn-danger" type="button">Delete</button>
+      </div>
+    </div>
+
+    <nav class="tab-bar" aria-label="Dashboard sections">
+      <button class="tab-btn is-active" type="button" data-tab="executive-briefing">Executive Briefing</button>
+      <button class="tab-btn" type="button" data-tab="technical-dossier">Technical Dossier</button>
+      <button class="tab-btn" type="button" data-tab="attribution-matrix">Attribution Matrix</button>
+      <button class="tab-btn" type="button" data-tab="exclusion-log">Exclusion Log</button>
+      <button class="tab-btn" type="button" data-tab="prompt-import">Prompt &amp; Import</button>
+    </nav>
+
+    <div class="action-bar">
+      <button id="runTriageBtn" class="btn btn-sm btn-primary" type="button">Run Triage</button>
+      <button id="exportHtmlBtn" class="btn btn-sm btn-secondary" type="button">Export HTML</button>
+      <button id="exportMdBtn" class="btn btn-sm btn-secondary" type="button">Export Markdown</button>
+      <button id="exportJsonBtn" class="btn btn-sm btn-secondary" type="button">Export JSON</button>
+      <button id="printPdfBtn" class="btn btn-sm btn-secondary" type="button">Print / Save PDF</button>
+    </div>
+  </header>
+
+  <main class="dashboard-shell">
+    <section class="print-header">
+      <div class="print-header-main">
+        <h1 id="reportTitle">GRIPE Investigation</h1>
+        <p id="reportGoal" class="print-header-goal">Goal: Not specified</p>
+      </div>
+      <div class="print-header-meta">
+        <span id="reportGeneratedAt">Updated: -</span>
+        <span id="reportKeywordsMeta">Keywords: None</span>
+      </div>
+    </section>
+
+    <div id="statusBanner" class="status-banner hidden no-print" role="status"></div>
+
+    <section class="kpi-strip" aria-label="Audit accounting summary">
+      <article class="kpi-card">
+        <span class="kpi-label">Raw Captures</span>
+        <span id="kpiRawCaptures" class="kpi-value">0</span>
+        <span id="kpiSweepsSub" class="kpi-sub">0 sweeps recorded</span>
+      </article>
+      <article class="kpi-card is-accent">
+        <span class="kpi-label">Unique Threads</span>
+        <span id="kpiUniqueThreads" class="kpi-value">0</span>
+        <span id="kpiListRowSub" class="kpi-sub">0 list-row-only (PaneLen 0)</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Substantive Evidence</span>
+        <span id="kpiSubstantive" class="kpi-value">0</span>
+        <span id="kpiSubstantiveSub" class="kpi-sub">0 Direct + 0 Context</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Excluded Noise</span>
+        <span id="kpiExcluded" class="kpi-value">0</span>
+        <span id="kpiExcludedSub" class="kpi-sub">0 Automated + 0 Boilerplate</span>
+      </article>
+    </section>
+
+    <div class="accounting-strip">
+      <span id="accountingEquationText">Accounting: 0 Raw -> 0 Unique = 0 Substantive + 0 Automated Noise + 0 Boilerplate Noise + 0 Unclassified</span>
+      <span id="accountingBalanceBadge" class="badge badge-ok">100% Balanced</span>
+    </div>
+
+    <section id="stage-root" class="stage-root" aria-live="polite"></section>
+  </main>
+
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>
