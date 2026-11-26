@@ -27,8 +27,8 @@ const FORBIDDEN_EM_DASH_RE = new RegExp(`\\u2014|&${'mdash'};`, 'i');
 function buildFixtureInvestigation() {
   const participants = parseParticipantsInput(
     [
-      'Lord Carnarvon <lord@example.com> | Estate Principal',
-      'Hannah Windmill <hannah@example.com> | Operations Lead'
+      'Arthur Pendelton <arthur@example.com> | Estate Principal',
+      'Helena Vance <helena@example.com> | Operations Lead'
     ].join('\n')
   );
 
@@ -49,9 +49,9 @@ function buildFixtureInvestigation() {
       subject: 'Urgent GDPR & PCI Warning',
       matchedKeywords: ['gdpr', 'pci-dss'],
       readingPaneText: [
-        'From: Stephen Jackson <stephen@example.com>',
-        'To: Lord Carnarvon <lord@example.com>',
-        'Cc: Hannah Windmill <hannah@example.com>',
+        'From: Alex Mercer <alex@example.com>',
+        'To: Arthur Pendelton <arthur@example.com>',
+        'Cc: Helena Vance <helena@example.com>',
         'Sent: 2026-11-20',
         'GDPR and PCI-DSS compliance fail due to unpatched legacy components.'
       ].join('\n')
@@ -66,7 +66,7 @@ function buildFixtureInvestigation() {
       conversationId: 'conv_list_only_1',
       subject: 'Attached Security Review PDF',
       matchedKeywords: ['security'],
-      listRowSummary: 'Hannah Windmill 2026-11-21 Attached security review'
+      listRowSummary: 'Helena Vance 2026-11-21 Attached security review'
     }
   ]);
 }
@@ -80,7 +80,7 @@ describe('prompts and triage response parsing', () => {
     expect(batches).toHaveLength(2);
     expect(batches[0].threadKeys).toEqual(['conv_direct_1']);
     expect(batches[0].prompt).toContain('Urgent GDPR & PCI Warning');
-    expect(batches[0].prompt).toContain('lord-carnarvon:[to]');
+    expect(batches[0].prompt).toContain('arthur-pendelton:[to]');
     expect(batches[0].prompt).not.toMatch(FORBIDDEN_EM_DASH_RE);
     expect(batches[0].systemInstruction).not.toMatch(FORBIDDEN_EM_DASH_RE);
     expect(TRIAGE_JSON_SCHEMA.type).toBe('object');
@@ -164,7 +164,7 @@ describe('prompts and triage response parsing', () => {
       'Documents verified GDPR and PCI warnings across 3 unique threads.',
       '',
       '## Overview: Estate Principal Warnings',
-      '- **Legacy Failure**: Raised directly to Lord Carnarvon on 2026-11-20.',
+      '- **Legacy Failure**: Raised directly to Arthur Pendelton on 2026-11-20.',
       '',
       '## Overview: Operational Context',
       '- **Audit Coverage**: 100% of captured threads accounted for.',
@@ -177,7 +177,7 @@ describe('prompts and triage response parsing', () => {
       '## Thematic Findings',
       '### Theme 1: Legacy Compliance Warnings',
       'Core compliance escalations.',
-      '- [conv_direct_1] | 2026-11-20 | Urgent GDPR & PCI Warning | Lord Carnarvon | Escalated failure | "GDPR and PCI-DSS compliance fail"'
+      '- [conv_direct_1] | 2026-11-20 | Urgent GDPR & PCI Warning | Arthur Pendelton | Escalated failure | "GDPR and PCI-DSS compliance fail"'
     ].join('\n');
 
     const parsed = parseImportedMarkdownReport(sampleMd, investigation);
@@ -363,7 +363,7 @@ describe('llm-providers 3 execution modes', () => {
             '',
             '## Thematic Findings',
             '### Theme 1: Compliance Warnings',
-            '- [conv_direct_1] | 2026-11-20 | Urgent GDPR & PCI Warning | Lord Carnarvon | Direct GDPR warning | "GDPR and PCI-DSS compliance fail"'
+            '- [conv_direct_1] | 2026-11-20 | Urgent GDPR & PCI Warning | Arthur Pendelton | Direct GDPR warning | "GDPR and PCI-DSS compliance fail"'
           ].join('\n')
         }),
         { status: 200 }

@@ -15,7 +15,7 @@ import type {
 describe('parseParticipantsInput', () => {
   it('parses pipe-delimited roles, angle-bracket emails, comma-separated entries, and aliases', () => {
     const input = [
-      'Lord Carnarvon <LordCarnarvon@example.com> | Estate Principal',
+      'Arthur Pendelton <ArthurPendelton@example.com> | Estate Principal',
       'Evelyn Vance <evelyn@example.com>, Marcus Thorne <marcus@example.com> | Ops Lead | Marc; M. Thorne',
       'compliance@example.org',
       'External Auditor'
@@ -25,9 +25,9 @@ describe('parseParticipantsInput', () => {
     expect(participants).toHaveLength(5);
 
     expect(participants[0]).toEqual({
-      id: 'lord-carnarvon',
-      name: 'Lord Carnarvon',
-      email: 'LordCarnarvon@example.com',
+      id: 'arthur-pendelton',
+      name: 'Arthur Pendelton',
+      email: 'ArthurPendelton@example.com',
       roleLabel: 'Estate Principal',
       aliases: []
     });

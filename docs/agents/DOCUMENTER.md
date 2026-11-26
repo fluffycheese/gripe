@@ -8,7 +8,7 @@ When acting as the Documenter Sub-Agent in `gripe`, you are the custodian of dom
 
 1. **Maintain Domain Alignment**: Keep [`CONTEXT.md`](../../CONTEXT.md), [`docs/adr/`](../adr/), [`AGENTS.md`](../../AGENTS.md), [`docs/STYLE_GUIDE.md`](../STYLE_GUIDE.md), [`docs/BACKLOG.md`](../BACKLOG.md), and [`README.md`](../../README.md) synchronized with the repository architecture.
 2. **Maintain Concise, Edit-in-Place Module Specs**: Author or update bounded module specifications in [`docs/components/<module>.md`](../components/) so Stage 2 specialists (`DOMAIN-CLI`, `EXTENSION-UI`) and Stage 3 (`VALIDATOR`) work from single-source-of-truth specifications that fit in a single tool read (**<= 220 lines and <= 20 KB per file**).
-3. **Sibling Repository Isolation**: Never edit, build, or commit files in `/home/stevej/git/highclere-compliance-evidence` or other sibling repositories.
+3. **Sibling Repository Isolation**: Never edit, build, or commit files in sibling repositories outside `/home/stevej/git/gripe`.
 
 ---
 

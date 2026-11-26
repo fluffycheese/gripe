@@ -112,7 +112,7 @@ When executing tasks in this repository, work flows through sequential stages (a
 4. **No Private Case Data Committed to Git**: Never commit real email exports (`outlook_full_threads.json`), private dossiers, or `.env` API keys to the repository. Keep local case files inside gitignored `cases/`.
 5. **No `.yml` Extensions**: Always use `.yaml` (never `.yml`) for any YAML configuration files.
 6. **No Em-Dashes**: Never use em-dashes in UI copy, prompts, generated reports, commit messages, or documentation (use colons `:`, spaced hyphens ` - `, middots ` · `, commas, or parentheses instead).
-7. **No Direct Writes to Sibling Repositories**: Never edit or commit inside `/home/stevej/git/highclere-compliance-evidence` or other sibling repositories.
+7. **No Direct Writes to Sibling Repositories**: Never edit or commit inside sibling repositories outside `/home/stevej/git/gripe`.
 
 ---
 
