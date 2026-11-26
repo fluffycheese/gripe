@@ -209,13 +209,16 @@
 
       <div id="actionStatusText" class="alert-banner hidden"></div>
 
-      <div id="reportActionsGroup" class="hidden" style="display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border);">
-        <button id="viewReportBtn" class="btn btn-link btn-full" type="button">View Full Report Dashboard ↗</button>
+      <div id="reportActionsGroup" class="hidden" style="display: flex; flex-direction: column; gap: 7px; padding-top: 8px; border-top: 1px solid var(--border);">
+        <button id="viewBriefingDocBtn" class="btn btn-primary btn-full" type="button">View Executive Briefing (Easy Read) ↗</button>
+        <button id="viewDossierDocBtn" class="btn btn-secondary btn-full" type="button">View Technical Dossier (Full Audit) ↗</button>
+        <button id="viewReportBtn" class="btn btn-link btn-full" type="button">Open Interactive Workspace Dashboard ↗</button>
+        <span class="field-hint" style="margin-top: 2px;">Save files locally (optional):</span>
         <div class="grid-2">
-          <button id="sideExportBriefingHtmlBtn" class="btn btn-secondary btn-sm" type="button">Briefing (.html)</button>
-          <button id="sideExportDossierHtmlBtn" class="btn btn-secondary btn-sm" type="button">Dossier (.html)</button>
-          <button id="sideExportDossierMdBtn" class="btn btn-secondary btn-sm" type="button">Dossier (.md)</button>
-          <button id="sideExportJsonBtn" class="btn btn-secondary btn-sm" type="button">Snapshot (.json)</button>
+          <button id="sideExportBriefingHtmlBtn" class="btn btn-secondary btn-sm" type="button">Save Briefing .html</button>
+          <button id="sideExportDossierHtmlBtn" class="btn btn-secondary btn-sm" type="button">Save Dossier .html</button>
+          <button id="sideExportDossierMdBtn" class="btn btn-secondary btn-sm" type="button">Save Dossier .md</button>
+          <button id="sideExportJsonBtn" class="btn btn-secondary btn-sm" type="button">Save .json</button>
         </div>
       </div>
     </section>

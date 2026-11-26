@@ -314,7 +314,34 @@ function mergeApiMessages(existing: ApiMessage[], incoming: ApiMessage[]): ApiMe
   );
 }
 
-function extractDatesFromText(text: string): string[] {
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12
+};
+
+export function extractDatesFromText(text: string): string[] {
   const dates: string[] = [];
   if (!text) return dates;
 
@@ -328,6 +355,29 @@ function extractDatesFromText(text: string): string[] {
     const mo = Number(parts[1]);
     const y = Number(parts[2]);
     if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      dates.push(`${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    }
+  }
+
+  const dmyRe =
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(20\d{2})\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = dmyRe.exec(text)) !== null) {
+    const d = Number(m[1]);
+    const mo = MONTH_NAME_MAP[m[2].toLowerCase()];
+    const y = Number(m[3]);
+    if (mo && d >= 1 && d <= 31) {
+      dates.push(`${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    }
+  }
+
+  const mdyRe =
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/gi;
+  while ((m = mdyRe.exec(text)) !== null) {
+    const mo = MONTH_NAME_MAP[m[1].toLowerCase()];
+    const d = Number(m[2]);
+    const y = Number(m[3]);
+    if (mo && d >= 1 && d <= 31) {
       dates.push(`${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     }
   }

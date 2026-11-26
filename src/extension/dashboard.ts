@@ -22,8 +22,7 @@ import type {
   ExclusionEntry,
   Investigation,
   LlmExecutionConfig,
-  LlmExecutionMode,
-  ReportBundle
+  LlmExecutionMode
 } from '../domain/types.js';
 import { DEFAULT_LLM_CONFIG, createEmptyInvestigation } from '../domain/types.js';
 import {
@@ -67,6 +66,8 @@ const deleteInvBtn = el<HTMLButtonElement>('deleteInvBtn');
 const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
 
 const runTriageBtn = el<HTMLButtonElement>('runTriageBtn');
+const openBriefingTabBtn = el<HTMLButtonElement>('openBriefingTabBtn');
+const openDossierTabBtn = el<HTMLButtonElement>('openDossierTabBtn');
 const exportHtmlBtn = el<HTMLButtonElement>('exportHtmlBtn');
 const exportMdBtn = el<HTMLButtonElement>('exportMdBtn');
 const exportJsonBtn = el<HTMLButtonElement>('exportJsonBtn');
@@ -138,11 +139,79 @@ function downloadTextFile(filename: string, content: string, mimeType: string): 
   }, 1200);
 }
 
-function getEffectiveReportBundle(
-  inv: Investigation,
-  accounting: AuditAccounting
-): ReportBundle {
-  return inv.report ?? buildCompleteReportBundle(inv, accounting);
+let activePreviewFrame: HTMLIFrameElement | null = null;
+
+function openHtmlDocumentInNewTab(htmlContent: string): void {
+  const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  chrome.tabs.create({ url }, () => {
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  });
+}
+
+function syncIframeHeight(frame: HTMLIFrameElement): void {
+  try {
+    const doc = frame.contentDocument;
+    if (!doc) return;
+    const toolbar = doc.querySelector<HTMLElement>('.doc-toolbar');
+    if (toolbar) toolbar.style.display = 'none';
+    const height = Math.max(760, doc.documentElement.scrollHeight + 28);
+    frame.style.height = `${height}px`;
+  } catch {
+    // Keep minimum height if frame content is unavailable
+  }
+}
+
+function renderA4DocumentPreview(params: {
+  inv: Investigation;
+  docLabel: string;
+  fileSuffix: string;
+  htmlContent: string;
+}): void {
+  const { inv, docLabel, fileSuffix, htmlContent } = params;
+  if (!inv.report) {
+    const draftNotice = h('div', 'status-banner no-print');
+    draftNotice.textContent =
+      'Showing deterministic Stage 0 draft document. Run Triage or import AI Markdown for full Stage 1-2 narrative.';
+    stageRoot.appendChild(draftNotice);
+  }
+
+  const wrap = h('section', 'a4-document-preview');
+  const bar = h('div', 'a4-preview-bar no-print');
+  bar.appendChild(h('strong', undefined, docLabel));
+
+  const controls = h('div', 'row');
+  const openTabBtn = h('button', 'btn btn-sm btn-primary', 'Open in Standalone Tab ↗');
+  openTabBtn.type = 'button';
+  openTabBtn.addEventListener('click', () => openHtmlDocumentInNewTab(htmlContent));
+
+  const dlBtn = h('button', 'btn btn-sm btn-secondary', `Save ${fileSuffix}`);
+  dlBtn.type = 'button';
+  dlBtn.addEventListener('click', () => {
+    const file = `${slugFileName(inv.title)}-${fileSuffix}`;
+    downloadTextFile(file, htmlContent, 'text/html;charset=utf-8');
+    setStatus(`Saved ${file}`, 'ok');
+  });
+
+  controls.appendChild(openTabBtn);
+  controls.appendChild(dlBtn);
+  bar.appendChild(controls);
+  wrap.appendChild(bar);
+
+  const frame = document.createElement('iframe');
+  frame.className = 'a4-preview-frame';
+  frame.title = docLabel;
+  frame.srcdoc = htmlContent;
+  frame.addEventListener('load', () => {
+    syncIframeHeight(frame);
+    const doc = frame.contentDocument;
+    if (doc) {
+      doc.addEventListener('toggle', () => syncIframeHeight(frame), true);
+    }
+  });
+  activePreviewFrame = frame;
+  wrap.appendChild(frame);
+  stageRoot.appendChild(wrap);
 }
 
 function formatDateRange(earliest: string, latest: string): string {
@@ -222,12 +291,6 @@ function buildTable(headers: string[], rows: HTMLElement[][], emptyColspan?: num
   table.appendChild(tbody);
   wrap.appendChild(table);
   return wrap;
-}
-
-function buildSourceTag(source: string | undefined): string {
-  if (source === 'api') return 'API + Pane';
-  if (source === 'list_row_only') return 'List-Row Only';
-  return 'Reading Pane';
 }
 
 function buildAttributionTable(
@@ -330,116 +393,13 @@ function buildAttributionTable(
 }
 
 function renderExecutiveBriefingTab(inv: Investigation, accounting: AuditAccounting): void {
-  const bundle = getEffectiveReportBundle(inv, accounting);
-
-  if (!inv.report) {
-    const draftNotice = h('div', 'status-banner no-print');
-    draftNotice.textContent =
-      'Showing deterministic Stage 0 draft Executive Briefing. Run Triage & Synthesis or import AI Markdown for full Stage 1-2 narrative.';
-    stageRoot.appendChild(draftNotice);
-  }
-
-  const purposeCallout = h('div', 'callout');
-  const purposeLabel = h('strong', undefined, 'Executive Purpose & 100% Audit Accounting: ');
-  purposeCallout.appendChild(purposeLabel);
-  purposeCallout.appendChild(document.createTextNode(bundle.executivePurpose));
-  stageRoot.appendChild(purposeCallout);
-
-  const twoCol = h('div', 'two-col');
-  const buildOverviewPanel = (title: string, bullets: string[]): HTMLElement => {
-    const panel = h('section', 'panel');
-    const header = h('div', 'panel-header');
-    header.appendChild(h('h2', 'panel-title', title));
-    panel.appendChild(header);
-    const ul = h('ul', 'bullet-list');
-    for (const b of bullets) {
-      ul.appendChild(h('li', undefined, b));
-    }
-    panel.appendChild(ul);
-    return panel;
-  };
-  twoCol.appendChild(buildOverviewPanel(bundle.overviewLeftTitle, bundle.overviewLeftBullets));
-  twoCol.appendChild(buildOverviewPanel(bundle.overviewRightTitle, bundle.overviewRightBullets));
-  stageRoot.appendChild(twoCol);
-
-  const glossaryPanel = h('section', 'panel');
-  const glossaryHead = h('div', 'panel-header');
-  glossaryHead.appendChild(h('h2', 'panel-title', 'Plain-English Glossary'));
-  glossaryHead.appendChild(h('span', 'eyebrow', `${bundle.glossary.length} terms`));
-  glossaryPanel.appendChild(glossaryHead);
-
-  const glossaryRows = bundle.glossary.map((g) => {
-    const termTd = h('td');
-    termTd.appendChild(h('strong', undefined, g.term));
-    return [termTd, h('td', undefined, g.meaning), h('td', undefined, g.whyItMatters)];
+  const html = renderExecutiveBriefingHtml(inv, accounting, inv.report ?? undefined);
+  renderA4DocumentPreview({
+    inv,
+    docLabel: 'Executive Briefing (Easy-Read Non-Technical Summary)',
+    fileSuffix: 'executive-briefing.html',
+    htmlContent: html
   });
-  glossaryPanel.appendChild(
-    buildTable(['Term', 'Plain-English Meaning', 'Why It Matters'], glossaryRows, 3)
-  );
-  stageRoot.appendChild(glossaryPanel);
-
-  for (let i = 0; i < bundle.themes.length; i++) {
-    const theme = bundle.themes[i];
-    const themePanel = h('section', 'panel');
-    const head = h('div', 'panel-header');
-    head.appendChild(h('h2', 'panel-title', `Channel / Theme ${i + 1}: ${theme.title}`));
-    head.appendChild(h('span', 'eyebrow', `${theme.findings.length} thread(s)`));
-    themePanel.appendChild(head);
-
-    if (theme.summary) {
-      themePanel.appendChild(h('p', 'muted', theme.summary));
-    }
-
-    const sortedFindings = [...theme.findings].sort((a, b) => a.date.localeCompare(b.date));
-    const rows = sortedFindings.map((f) => {
-      const thread = inv.threads[f.key];
-      const dateTd = h('td');
-      dateTd.appendChild(h('strong', 'mono', f.date || 'Undated'));
-      dateTd.appendChild(h('span', 'sub-line', buildSourceTag(thread?.captureSource)));
-
-      const subjTd = h('td');
-      subjTd.appendChild(h('strong', undefined, f.subject || '(No Subject)'));
-      const keySub = h('span', 'sub-line');
-      keySub.appendChild(h('span', 'mono-code', f.key));
-      if (thread?.matchedKeywords.length) {
-        keySub.appendChild(document.createTextNode(` · ${thread.matchedKeywords.join(', ')}`));
-      }
-      subjTd.appendChild(keySub);
-
-      const partTd = h('td', undefined, f.participantsLabel);
-
-      const summaryTd = h('td');
-      summaryTd.appendChild(document.createTextNode(f.summary));
-      if (f.verbatimQuote) {
-        summaryTd.appendChild(h('span', 'verbatim-quote', `"${f.verbatimQuote}"`));
-      }
-
-      return [dateTd, subjTd, partTd, summaryTd];
-    });
-
-    themePanel.appendChild(
-      buildTable(
-        ['Date & Source', 'Thread & Key', 'Participant Channel', 'Summary & Verbatim Evidence'],
-        rows,
-        4,
-        'No findings recorded in this section.'
-      )
-    );
-    stageRoot.appendChild(themePanel);
-  }
-
-  if (bundle.themes.length === 0) {
-    const emptyPanel = h('section', 'panel');
-    emptyPanel.appendChild(h('h2', 'panel-title', 'Chronological Findings'));
-    emptyPanel.appendChild(
-      h(
-        'p',
-        'muted',
-        'No candidate threads captured yet. Start a Sweep from the Side Panel or import an Outlook Web JSON export in Prompt & Import.'
-      )
-    );
-    stageRoot.appendChild(emptyPanel);
-  }
 }
 
 function buildExclusionTable(entries: ExclusionEntry[]): HTMLElement {
@@ -484,109 +444,13 @@ function buildExclusionTable(entries: ExclusionEntry[]): HTMLElement {
 }
 
 function renderTechnicalDossierTab(inv: Investigation, accounting: AuditAccounting): void {
-  const bundle = getEffectiveReportBundle(inv, accounting);
-
-  const accPanel = h('section', 'panel');
-  const accHead = h('div', 'panel-header');
-  accHead.appendChild(h('h2', 'panel-title', 'Executive Accounting Ledger'));
-  accHead.appendChild(
-    h('span', `badge ${accounting.isBalanced ? 'badge-ok' : 'badge-warn'}`, accounting.isBalanced ? '100% Balanced' : 'Check')
-  );
-  accPanel.appendChild(accHead);
-
-  const accRows: HTMLElement[][] = [
-    [
-      h('td', undefined, 'Raw Sweep Captures'),
-      h('td', 'mono', String(accounting.rawCaptureCount)),
-      h('td', undefined, `${inv.sweeps.length} sweep run(s)`)
-    ],
-    [
-      h('td', undefined, 'Unique Deduplicated Threads'),
-      h('td', 'mono', String(accounting.totalUniqueThreads)),
-      h('td', undefined, `${accounting.listRowOnlyCount} preserved with PaneLen 0 (list_row_only)`)
-    ],
-    [
-      h('td', undefined, 'Substantive Evidence'),
-      h('td', 'mono', String(accounting.substantiveEvidenceCount)),
-      h('td', undefined, `${accounting.directEvidenceCount} DIRECT_EVIDENCE + ${accounting.relevantContextCount} RELEVANT_CONTEXT`)
-    ],
-    [
-      h('td', undefined, 'Automated Noise (Stage 0)'),
-      h('td', 'mono', String(accounting.automatedNoiseCount)),
-      h('td', undefined, 'Transactional noreply, courier, quarantine, or strict-filter exclusions')
-    ],
-    [
-      h('td', undefined, 'Boilerplate Noise (Stage 1)'),
-      h('td', 'mono', String(accounting.boilerplateNoiseCount)),
-      h('td', undefined, 'Disclaimers, marketing, or non-substantive keyword hits')
-    ],
-    [
-      h('td', undefined, 'Pending Triage (Unclassified)'),
-      h('td', 'mono', String(accounting.unclassifiedCount)),
-      h('td', undefined, 'Awaiting Stage 1 LLM classification')
-    ]
-  ];
-  accPanel.appendChild(buildTable(['Accounting Bucket', 'Count', 'Audit Notes'], accRows, 3));
-  stageRoot.appendChild(accPanel);
-
-  const attrPanel = h('section', 'panel');
-  const attrHead = h('div', 'panel-header');
-  attrHead.appendChild(h('h2', 'panel-title', '1. Participant Attribution Matrix'));
-  attrHead.appendChild(h('span', 'eyebrow', `${inv.attributionMatrix.length} participant(s)`));
-  attrPanel.appendChild(attrHead);
-  attrPanel.appendChild(buildAttributionTable(inv, '', 'all'));
-  stageRoot.appendChild(attrPanel);
-
-  const evPanel = h('section', 'panel');
-  const evHead = h('div', 'panel-header');
-  evHead.appendChild(h('h2', 'panel-title', '2. Thematic Verbatim Evidence Chains'));
-  evHead.appendChild(h('span', 'eyebrow', `${bundle.themes.length} theme(s)`));
-  evPanel.appendChild(evHead);
-
-  if (bundle.themes.length === 0) {
-    evPanel.appendChild(h('p', 'muted', 'No substantive or candidate evidence threads available.'));
-  } else {
-    for (const theme of bundle.themes) {
-      evPanel.appendChild(h('h3', 'section-heading', theme.title));
-      if (theme.summary) evPanel.appendChild(h('p', 'muted', theme.summary));
-      for (const f of theme.findings) {
-        const thread = inv.threads[f.key];
-        const card = h('div', 'evidence-card');
-        const top = h('div', 'row');
-        top.appendChild(h('span', 'mono-code', f.key));
-        top.appendChild(h('strong', undefined, f.subject || '(No Subject)'));
-        top.appendChild(
-          h(
-            'span',
-            'badge badge-cyan',
-            `${f.date || 'Undated'} · ${thread?.captureSource || 'reading_pane'}`
-          )
-        );
-        card.appendChild(top);
-        card.appendChild(h('div', 'sub-line', `Participants: ${f.participantsLabel}`));
-        if (f.summary) card.appendChild(h('div', undefined, f.summary));
-        if (f.verbatimQuote) {
-          card.appendChild(h('div', 'verbatim-quote', `"${f.verbatimQuote}"`));
-        }
-        const excerpt = thread?.snippetWindow || thread?.listRowSummary || '';
-        if (excerpt) {
-          card.appendChild(h('div', 'sub-line', `Snippet: ${excerpt.slice(0, 320)}`));
-        }
-        evPanel.appendChild(card);
-      }
-    }
-  }
-  stageRoot.appendChild(evPanel);
-
-  const exclPanel = h('section', 'panel');
-  const exclHead = h('div', 'panel-header');
-  exclHead.appendChild(
-    h('h2', 'panel-title', `3. Complete Exclusion Log (${inv.exclusionLog.length} items)`)
-  );
-  exclHead.appendChild(h('span', 'eyebrow', 'Zero silent drops'));
-  exclPanel.appendChild(exclHead);
-  exclPanel.appendChild(buildExclusionTable(inv.exclusionLog));
-  stageRoot.appendChild(exclPanel);
+  const html = renderTechnicalDossierHtml(inv, accounting, inv.report ?? undefined);
+  renderA4DocumentPreview({
+    inv,
+    docLabel: 'Technical Dossier (Forensic & Engineering Audit)',
+    fileSuffix: 'technical-dossier.html',
+    htmlContent: html
+  });
 }
 
 function renderAttributionMatrixTab(inv: Investigation): void {
@@ -1124,6 +988,7 @@ function syncTabButtons(): void {
 
 function renderAll(): void {
   const accounting = computeAuditAccounting(activeInvestigation);
+  activePreviewFrame = null;
   renderInvestigationSelector();
   renderHeaderAndKpis(activeInvestigation, accounting);
   stageRoot.replaceChildren();
@@ -1255,6 +1120,26 @@ function attachListeners(): void {
     void handleRunTriage();
   });
 
+  openBriefingTabBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const html = renderExecutiveBriefingHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    openHtmlDocumentInNewTab(html);
+  });
+
+  openDossierTabBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const html = renderTechnicalDossierHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    openHtmlDocumentInNewTab(html);
+  });
+
   exportHtmlBtn.addEventListener('click', () => {
     const accounting = computeAuditAccounting(activeInvestigation);
     const slug = slugFileName(activeInvestigation.title);
@@ -1293,6 +1178,14 @@ function attachListeners(): void {
   });
 
   printPdfBtn.addEventListener('click', () => {
+    if (
+      (activeTab === 'executive-briefing' || activeTab === 'technical-dossier') &&
+      activePreviewFrame?.contentWindow
+    ) {
+      activePreviewFrame.contentWindow.focus();
+      activePreviewFrame.contentWindow.print();
+      return;
+    }
     window.print();
   });
 
