@@ -60,6 +60,7 @@ export function resolveAgyBinary(): string | null {
   } else {
     candidates.push(
       '/run/current-system/sw/bin/agy',
+      path.join(home, '.gemini', 'bin', 'agy'),
       path.join(home, '.nix-profile', 'bin', 'agy'),
       `/etc/profiles/per-user/${user}/bin/agy`,
       path.join(home, '.local', 'bin', 'agy'),
@@ -75,6 +76,76 @@ export function resolveAgyBinary(): string | null {
   return null;
 }
 
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to line / brace extraction
+  }
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(lines[i]) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Keep scanning
+    }
+  }
+
+  const firstBrace = raw.indexOf('{');
+  const lastBrace = raw.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(raw.slice(firstBrace, lastBrace + 1)) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Unwraps structured output or response text from `agy --output-format json` envelopes.
+ */
+export function unwrapAgyOutput(rawStdout: string, expectJsonEnvelope: boolean): string {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return '';
+
+  const parsed = tryParseJsonObject(trimmed);
+  if (parsed) {
+    const isAgyEnvelope =
+      expectJsonEnvelope ||
+      (('structured_output' in parsed || 'response' in parsed) &&
+        ('conversation_id' in parsed || 'status' in parsed));
+    if (isAgyEnvelope) {
+      if (parsed.structured_output !== undefined) {
+        return typeof parsed.structured_output === 'string'
+          ? parsed.structured_output
+          : JSON.stringify(parsed.structured_output);
+      }
+      if (typeof parsed.response === 'string') {
+        return parsed.response.trim();
+      }
+    }
+  }
+
+  return trimmed;
+}
+
 export async function invokeAgyCli(params: {
   agyPath: string;
   model: string;
@@ -88,22 +159,43 @@ export async function invokeAgyCli(params: {
   let schemaPath: string | null = null;
 
   try {
-    const args = ['-p', '--disable-slash-commands', '--print-timeout', '180s', '--model', model];
+    // Run inside an isolated empty temp directory so workspace GEMINI.md files are not loaded into email prompts
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gripe-agy-'));
+    const args = [
+      '--disable-slash-commands',
+      '--print-timeout',
+      '180s',
+      '--model',
+      model
+    ];
 
     if (jsonSchema) {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gripe-schema-'));
       schemaPath = path.join(tempDir, 'schema.json');
       fs.writeFileSync(schemaPath, JSON.stringify(jsonSchema, null, 2), 'utf8');
-      args.push('--json-schema', schemaPath);
+      args.push('--output-format', 'json', '--json-schema', schemaPath);
     }
 
-    const fullInput =
-      systemInstruction && systemInstruction.trim()
-        ? `${systemInstruction.trim()}\n\n${prompt}`
-        : prompt;
+    const fullInput = [
+      'Do not call any tools or run any shell commands. Respond directly using only the prompt text below.',
+      ...(systemInstruction && systemInstruction.trim() ? [systemInstruction.trim()] : []),
+      prompt
+    ].join('\n\n');
+
+    // Keep CLI args well below Windows CreateProcess (32 KB) and Linux MAX_ARG_STRLEN (128 KB) limits
+    if (Buffer.byteLength(fullInput, 'utf8') <= 28_000) {
+      args.push('-p', fullInput);
+    } else {
+      const promptPath = path.join(tempDir, 'prompt.txt');
+      fs.writeFileSync(promptPath, fullInput, 'utf8');
+      args.push(
+        '-p',
+        `Read the file ${promptPath} using read_file and follow every instruction inside it strictly. Do not run any other tools.`
+      );
+    }
 
     return await new Promise<string>((resolve, reject) => {
       const child = spawn(agyPath, args, {
+        cwd: tempDir!,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
       });
@@ -148,10 +240,9 @@ export async function invokeAgyCli(params: {
           );
           return;
         }
-        resolve(stdout.trim());
+        resolve(unwrapAgyOutput(stdout, Boolean(jsonSchema)));
       });
 
-      child.stdin.write(fullInput, 'utf8');
       child.stdin.end();
     });
   } finally {
@@ -185,6 +276,7 @@ function applyCorsHeaders(
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {

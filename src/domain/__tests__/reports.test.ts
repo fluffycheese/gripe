@@ -83,7 +83,7 @@ describe('prompts and triage response parsing', () => {
     expect(batches[0].prompt).toContain('lord-carnarvon:[to]');
     expect(batches[0].prompt).not.toMatch(FORBIDDEN_EM_DASH_RE);
     expect(batches[0].systemInstruction).not.toMatch(FORBIDDEN_EM_DASH_RE);
-    expect(TRIAGE_JSON_SCHEMA.type).toBe('array');
+    expect(TRIAGE_JSON_SCHEMA.type).toBe('object');
   });
 
   it('parses fenced and raw JSON arrays from triage responses', () => {
@@ -116,6 +116,24 @@ describe('prompts and triage response parsing', () => {
     expect(verdicts[0].classification).toBe('DIRECT_EVIDENCE');
     expect(verdicts[0].complianceTerms).toEqual(['GDPR', 'PCI-DSS']);
     expect(verdicts[1].classification).toBe('BOILERPLATE_NOISE');
+
+    const objectWrapped = parseTriageBatchResponse(
+      JSON.stringify({
+        verdicts: [
+          {
+            key: 'conv_direct_1',
+            classification: 'DIRECT_EVIDENCE',
+            channelGroup: 'Estate Principal',
+            oneLineSummary: 'Object-wrapped verdict payload.',
+            verbatimQuote: 'GDPR and PCI-DSS compliance fail due to unpatched legacy components.',
+            complianceTerms: ['GDPR']
+          }
+        ]
+      })
+    );
+    expect(objectWrapped).toHaveLength(1);
+    expect(objectWrapped[0].key).toBe('conv_direct_1');
+    expect(objectWrapped[0].classification).toBe('DIRECT_EVIDENCE');
   });
 
   it('builds prompt handoff bundle, synthesis prompt, and parses imported markdown', () => {
@@ -214,6 +232,18 @@ describe('llm-providers 3 execution modes', () => {
       fetchImpl: localFetch
     });
     expect(localOut).toBe('[{"key":"k1"}]');
+
+    const offlineFetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch;
+    await expect(
+      executeLlmPrompt({
+        config: { ...DEFAULT_LLM_CONFIG, mode: 'local_cli' },
+        prompt: 'classify',
+        model: 'gemini-3.8-flash-low',
+        fetchImpl: offlineFetch
+      })
+    ).rejects.toThrow(/Cannot reach GRIPE Local CLI Bridge/);
 
     const geminiFetch = vi.fn(async () =>
       new Response(
