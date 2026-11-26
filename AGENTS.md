@@ -6,7 +6,7 @@ Welcome to `gripe`. This is the **always-read core** guideline for all AI agents
 
 ## 🛠️ Engineering Mindset: Pragmatism, Token Efficiency & Client-First Privacy
 
-**GRIPE** (*Guided Response, Investigation & Parsing Extension*) is a standalone Manifest V3 Chrome/Brave extension (with an optional localhost CLI bridge for `agy -p`) under the `fluffycheese` brand. It automates multi-keyword Outlook Web (`outlook.cloud.microsoft` / `outlook.office.com`) sweeps, performs deterministic noise/boilerplate triage and participant attribution, and synthesizes audit-grade reports (`Executive Briefing` + `Technical Dossier`) and guided thread responses without requiring Microsoft 365 Graph API admin consent.
+**GRIPE** (*Guided Response, Investigation & Parsing Extension*) is a standalone Manifest V3 extension for **Brave, Chromium, and Google Chrome** across **Linux (NixOS, Arch, Debian) and Windows** (with an optional cross-OS localhost CLI bridge for `agy -p`) under the `fluffycheese` brand. It automates multi-keyword Outlook Web (`outlook.cloud.microsoft` / `outlook.office.com` / `outlook.live.com`) sweeps, performs deterministic noise/boilerplate triage and participant attribution, and synthesizes audit-grade reports (`Executive Briefing` + `Technical Dossier`) and guided thread responses without requiring Microsoft 365 Graph API admin consent.
 
 We operate under five non-negotiable engineering rules:
 
@@ -26,8 +26,8 @@ Never dump raw, un-deduplicated Outlook Web exports or 50 KB quoted reply chains
 
 ### 4. Three LLM Execution Modes (`ADR-0002`)
 Per [`ADR-0002`](docs/adr/0002-programmatic-llm-api-and-local-cli-bridge.md), support all three execution modes behind a unified `LlmProvider` contract:
-1. **Local CLI Mode (`agy -p`)**: Calls the lightweight localhost bridge (`http://127.0.0.1:43110` via `npm run bridge` or direct CLI `npm run analyze`) which invokes `/run/current-system/sw/bin/agy -p --disable-slash-commands --model ...` (using `--json-schema` for Stage 1 Triage).
-2. **Direct REST API Mode (In-Browser `fetch`)**: Calls Gemini API (including Google AI Studio Free Tier), OpenRouter (with PKCE OAuth or API key), Anthropic, OpenAI, or local Ollama directly from the extension.
+1. **Local CLI Mode (`agy -p`)**: Calls the lightweight localhost bridge (`http://127.0.0.1:43110` via `npm run bridge` or direct CLI `npm run analyze`) which resolves `agy` across OSes (`AGY_BIN` override -> `PATH` -> NixOS `/run/current-system/sw/bin/agy` -> Linux/Windows fallbacks) and invokes `agy -p --disable-slash-commands --print-timeout 180s --model ...` (using `--json-schema` for Stage 1 Triage).
+2. **Direct REST API Mode (In-Browser `fetch`)**: Calls Gemini API (including Google AI Studio Free Tier), OpenRouter (with PKCE OAuth or API key), Anthropic, OpenAI, or local Ollama directly from the extension origin (never from OWA content scripts, preserving Brave Shields and OWA CSP compatibility).
 3. **Zero-Login Prompt Handoff Mode**: Runs the full deterministic Stage 0 pre-parser and `Attribution Matrix` in-browser, provides a 1-click **"Copy Dynamic Prompt & Clean Evidence"** bundle (for Antigravity, ChatGPT, or Claude web), and includes an **"Import AI Markdown -> Render HTML Report"** importer.
 
 ### 5. Tech-Forward Dark UI + Automatic Light A4 Print Inversion
@@ -50,10 +50,10 @@ When executing tasks in this repository, work flows through sequential stages (a
 0. **Optional Stage 0: Researcher Sub-Agent ([`docs/agents/RESEARCHER.md`](docs/agents/RESEARCHER.md))**:
    - Runs *before* Documenter only when researching external browser APIs, OWA payload structures, or LLM provider contracts. In Antigravity, MUST be invoked with `TypeName: "self"` and an explicit worker model (`Model: "flash"` or `Model: "pro"`, never `Model: "inherit"`) whenever live internet access (`search_web`, `curl`) is required.
 1. **Stage 1: Documenter Sub-Agent ([`docs/agents/DOCUMENTER.md`](docs/agents/DOCUMENTER.md))**:
-   - Runs **FIRST** whenever a task introduces a new slice or alters domain vocabulary (`CONTEXT.md`), architecture (`docs/adr/`), design tokens (`docs/STYLE_GUIDE.md`), backlog (`docs/BACKLOG.md`), or component specifications (`docs/components/*.md`).
+   - Runs **FIRST** whenever a task introduces a new slice or alters domain vocabulary (`CONTEXT.md`), architecture (`docs/adr/`), design tokens (`docs/STYLE_GUIDE.md`), backlog (`docs/BACKLOG.md`), `README.md`, or component specifications (`docs/components/*.md`).
    - Locks in **Section 6 (`Agent Specification`)** of the target `docs/components/<name>.md` before any code is modified.
 2. **Stage 2: Layer Implementation Specialists (Invoked Sequentially as Needed)**:
-   - **Stage 2a (`DOMAIN-CLI`)** ➔ [`docs/agents/DOMAIN-CLI.md`](docs/agents/DOMAIN-CLI.md): Pure TypeScript domain logic (`src/domain/`), Vitest unit tests (`src/domain/__tests__/`), localhost `agy -p` bridge & CLI analyzer (`src/cli/`), and `./scripts/audit-gates.mjs`.
+   - **Stage 2a (`DOMAIN-CLI`)** ➔ [`docs/agents/DOMAIN-CLI.md`](docs/agents/DOMAIN-CLI.md): Pure TypeScript domain logic (`src/domain/`), Vitest unit tests (`src/domain/__tests__/`), cross-OS localhost `agy -p` bridge & CLI analyzer (`src/cli/`), and `./scripts/{audit-gates,audit-drift}.mjs`.
    - **Stage 2b (`EXTENSION-UI`)** ➔ [`docs/agents/EXTENSION-UI.md`](docs/agents/EXTENSION-UI.md): Manifest V3 configuration (`src/extension/manifest.json`), OWA content script & `world: "MAIN"` network hook, `IndexedDB` workspace persistence, `sidepanel.*`, `dashboard.*`, and extension build bundler.
 3. **Stage 3: Validator Sub-Agent ([`docs/agents/VALIDATOR.md`](docs/agents/VALIDATOR.md))**:
    - Audits all changes across the 5 Quality Gates (`npm run check`, `npm run build`, `npm test`, `npm run audit:gates`, and Section 6 component checklist).
@@ -75,10 +75,11 @@ When executing tasks in this repository, work flows through sequential stages (a
 > 3. **Immediate turn termination after `invoke_subagent`**: `invoke_subagent` is an **asynchronous background launch**; when the tool returns `Created the following subagent...`, the sub-agent has only *started* and has **not** finished! Immediately after calling `invoke_subagent`, the coordinator MUST output at most a 1-sentence status message (e.g. *"Launched Stage 2a (Domain & CLI Specialist, `flash` model); waiting for completion."*) and **end its turn immediately** with zero further tool calls and zero speculative completion summaries.
 > 4. **Clean up idle sub-agents**: Before starting a new pipeline or after Stage 3 (`VALIDATOR`) finishes, terminate completed/idle sub-agents via `manage_subagents` (`kill_all`).
 > 5. **Sub-Agent Circuit Breaker (Loop & Token Cap)**: If a Stage 2 specialist fails the same Validator gate **twice consecutively**, or if any sub-agent encounters **3 consecutive command/test failures** on the same issue inside a single turn, halt immediately and escalate to the Coordinator (and user) with a root-cause summary.
+> 6. **Bounded Slice Batching (`<= 6-8 files` per sub-agent turn)**: When a bootstrap or large slice creates or modifies more than 6 to 8 files, split Stage 2a or Stage 2b into sequential bounded passes (e.g. `Stage 2a-1` then `Stage 2a-2`, one active sub-agent at a time) so worker models never suffer context truncation.
 
 #### Additional Operational Guidelines:
 - **Do not burn context on all docs at once**: Only load the specific specialist guide and component specification required for the current stage.
-- **Run Deterministic Audit Scripts Over Ad-Hoc Greps**: Run `npm run audit:gates` instead of burning multiple tool-call turns on manual `grep` loops.
+- **Run Deterministic Audit Scripts Over Ad-Hoc Greps**: Run `npm run audit:gates` and `npm run audit:drift` instead of burning multiple tool-call turns on manual `grep` loops.
 - **Think Hard, Act Light (Explicit Leaf Worker Models)**: Delegate tightly scoped execution tasks to sub-agents using explicit worker tiers (`Model: "flash"` for focused `DOCUMENTER`, `DOMAIN-CLI`, `EXTENSION-UI`, and `VALIDATOR` tasks; `Model: "pro"` for complex multi-file debugging). **Never use `Model: "inherit"` on Stage 0-3 sub-agents**, especially when running an Antigravity `Orchestrator` model as Coordinator; leaf specialists must execute their assigned stage directly and never spawn sub-agents themselves.
 - **State the Model**: Whenever you spawn a sub-agent, explicitly tell the user which worker model (`flash`, `flash_lite`, `pro`) you are provisioning and why.
 - **Atomic Git Commits**: Create granular, atomic `git commit`s for each discrete logical change on `dev`.
@@ -121,7 +122,7 @@ Consult [`CONTEXT.md`](CONTEXT.md) and stick strictly to its canonical terms (**
 
 | Module / Slice | Codebase Scope | Module Specification |
 |---|---|---|
-| **Component 1: Investigation, Sweep, Triage & Dual Report Engine (MVP)** | `src/domain/*`, `src/cli/*`, `src/extension/*`, `scripts/audit-gates.mjs` | [`docs/components/investigation-and-reporting.md`](docs/components/investigation-and-reporting.md) |
+| **Component 1: Investigation, Sweep, Triage & Dual Report Engine (MVP)** | `src/domain/*`, `src/cli/*`, `src/extension/*`, `scripts/audit-*.mjs` | [`docs/components/investigation-and-reporting.md`](docs/components/investigation-and-reporting.md) |
 | **Design System & Print Identity** | `src/extension/*.css`, `src/domain/reports.ts` | [`docs/STYLE_GUIDE.md`](docs/STYLE_GUIDE.md) |
 | **Deferred Feature Backlog (`B-001` Active-Thread Copilot)** | Post-MVP fast-follow slices | [`docs/BACKLOG.md`](docs/BACKLOG.md) |
 
@@ -131,8 +132,8 @@ Consult [`CONTEXT.md`](CONTEXT.md) and stick strictly to its canonical terms (**
 
 | Pipeline Stage / Responsibility | Assigned Guide | Key Objective |
 |---|---|---|
-| **Stage 0: Researcher** (External browser/OWA APIs, LLM provider contracts) | [`docs/agents/RESEARCHER.md`](docs/agents/RESEARCHER.md) | Verify Manifest V3, OWA DOM/API quirks, and upstream LLM schemas via `TypeName: "self"`. |
-| **Stage 1: Documenter** (`CONTEXT.md`, `docs/adr/`, `docs/components/*.md`, `docs/STYLE_GUIDE.md`, `docs/BACKLOG.md`) | [`docs/agents/DOCUMENTER.md`](docs/agents/DOCUMENTER.md) | Maintain glossary purity, concise immutable ADRs, and bounded 6-section module specs (<= 220 lines / <= 20 KB). |
-| **Stage 2a: Domain & CLI Specialist** (`src/domain/`, `src/cli/`, `src/domain/__tests__/`, `scripts/`) | [`docs/agents/DOMAIN-CLI.md`](docs/agents/DOMAIN-CLI.md) | Implement deterministic Stage 0 pre-parser, noise filter, `Attribution Matrix`, dynamic prompts, 3-mode LLM engine, dual report builders, localhost `agy -p` bridge, and Vitest tests. |
-| **Stage 2b: Extension & UI Specialist** (`src/extension/`, bundler config) | [`docs/agents/EXTENSION-UI.md`](docs/agents/EXTENSION-UI.md) | Implement Manifest V3 `manifest.json`, `world: "MAIN"` OWA hook, delta-sweep DOM driver, `IndexedDB` store, `sidepanel.*`, and `dashboard.*` per `docs/STYLE_GUIDE.md`. |
+| **Stage 0: Researcher** (External browser/OWA APIs, LLM provider contracts) | [`docs/agents/RESEARCHER.md`](docs/agents/RESEARCHER.md) | Verify Manifest V3, OWA DOM/API quirks, and upstream LLM schemas via `TypeName: "self"`, and run `npm run audit:drift`. |
+| **Stage 1: Documenter** (`CONTEXT.md`, `docs/adr/`, `docs/components/*.md`, `docs/STYLE_GUIDE.md`, `docs/BACKLOG.md`, `README.md`) | [`docs/agents/DOCUMENTER.md`](docs/agents/DOCUMENTER.md) | Maintain glossary purity, concise immutable ADRs, and bounded 6-section module specs (<= 220 lines / <= 20 KB). |
+| **Stage 2a: Domain & CLI Specialist** (`src/domain/`, `src/cli/`, `src/domain/__tests__/`, `scripts/`) | [`docs/agents/DOMAIN-CLI.md`](docs/agents/DOMAIN-CLI.md) | Implement deterministic Stage 0 pre-parser, noise filter, `Attribution Matrix`, dynamic prompts, 3-mode LLM engine, dual report builders, cross-OS `agy -p` bridge, audit scripts, and Vitest tests. |
+| **Stage 2b: Extension & UI Specialist** (`src/extension/`, bundler config) | [`docs/agents/EXTENSION-UI.md`](docs/agents/EXTENSION-UI.md) | Implement Manifest V3 `manifest.json` (Brave/Chromium/Chrome), `world: "MAIN"` OWA hook, delta-sweep DOM driver, `IndexedDB` store, `sidepanel.*`, and `dashboard.*` per `docs/STYLE_GUIDE.md`. |
 | **Stage 3: Validator** (5-Gate QA, tests, boundary audit, style & print check) | [`docs/agents/VALIDATOR.md`](docs/agents/VALIDATOR.md) | Run `npm run check && npm run build && npm test && npm run audit:gates` and verify Section 6 checklist. |
