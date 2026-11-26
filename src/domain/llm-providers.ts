@@ -101,16 +101,24 @@ export async function executeLlmPrompt(params: {
 
   if (config.mode === 'local_cli') {
     const baseUrl = normalizeBaseUrl(config.bridgeUrl, 'http://127.0.0.1:43110');
-    const res = await fetchImpl(`${baseUrl}/api/llm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        prompt,
-        ...(systemInstruction ? { systemInstruction } : {}),
-        ...(jsonSchema ? { jsonSchema } : {})
-      })
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl(`${baseUrl}/api/llm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt,
+          ...(systemInstruction ? { systemInstruction } : {}),
+          ...(jsonSchema ? { jsonSchema } : {})
+        })
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Cannot reach GRIPE Local CLI Bridge at ${baseUrl} (${detail}). Start the bridge in your terminal with "npm run bridge" (in /home/stevej/git/gripe), or switch Mode to "Prompt Handoff" or "Direct REST API".`
+      );
+    }
 
     if (!res.ok) {
       const detail = await readErrorBody(res);

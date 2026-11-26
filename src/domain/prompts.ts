@@ -11,30 +11,37 @@ import type {
 } from './types.js';
 
 export const TRIAGE_JSON_SCHEMA = {
-  type: 'array',
-  items: {
-    type: 'object',
-    additionalProperties: false,
-    required: [
-      'key',
-      'classification',
-      'channelGroup',
-      'oneLineSummary',
-      'verbatimQuote',
-      'complianceTerms'
-    ],
-    properties: {
-      key: { type: 'string' },
-      classification: {
-        type: 'string',
-        enum: ['DIRECT_EVIDENCE', 'RELEVANT_CONTEXT', 'BOILERPLATE_NOISE']
-      },
-      channelGroup: { type: 'string' },
-      oneLineSummary: { type: 'string' },
-      verbatimQuote: { type: 'string' },
-      complianceTerms: {
-        type: 'array',
-        items: { type: 'string' }
+  type: 'object',
+  additionalProperties: false,
+  required: ['verdicts'],
+  properties: {
+    verdicts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'key',
+          'classification',
+          'channelGroup',
+          'oneLineSummary',
+          'verbatimQuote',
+          'complianceTerms'
+        ],
+        properties: {
+          key: { type: 'string' },
+          classification: {
+            type: 'string',
+            enum: ['DIRECT_EVIDENCE', 'RELEVANT_CONTEXT', 'BOILERPLATE_NOISE']
+          },
+          channelGroup: { type: 'string' },
+          oneLineSummary: { type: 'string' },
+          verbatimQuote: { type: 'string' },
+          complianceTerms: {
+            type: 'array',
+            items: { type: 'string' }
+          }
+        }
       }
     }
   }
@@ -108,7 +115,7 @@ export function buildTriageBatchPrompts(
   const systemInstruction = stripEmDashes(
     [
       'You are an audit-grade email investigation Triage classifier for GRIPE.',
-      'Return ONLY a valid JSON array matching the requested schema.',
+      'Return ONLY valid JSON matching { "verdicts": [ ... ] } (or a JSON array of verdict objects).',
       'Classify each thread digest strictly into one of:',
       '- DIRECT_EVIDENCE: Direct warnings, escalations, admissions, risk reports, policy failures, or remediation directives tied to the investigation goal.',
       '- RELEVANT_CONTEXT: Supporting operational context, vendor/management exchanges, or corroborating timelines relevant to the goal.',
@@ -133,7 +140,7 @@ export function buildTriageBatchPrompts(
         `KEYWORDS: ${brief.keywords.join(', ') || 'None specified'}`,
         `TRACKED PARTICIPANTS:\n${formatParticipantRoster(brief)}`,
         '',
-        `TASK: Classify all ${slice.length} candidate threads below and return a JSON array of objects with keys: key, classification, channelGroup, oneLineSummary, verbatimQuote, complianceTerms.`,
+        `TASK: Classify all ${slice.length} candidate threads below and return JSON matching { "verdicts": [ ... ] } (or a JSON array) where each verdict object has keys: key, classification, channelGroup, oneLineSummary, verbatimQuote, complianceTerms.`,
         '',
         digests
       ].join('\n')
@@ -168,24 +175,61 @@ function extractJsonArraySlice(raw: string): string {
   return candidate;
 }
 
+function extractVerdictItems(rawResponse: string): unknown[] {
+  const trimmed = rawResponse.trim();
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  const tryExtractFromParsed = (val: unknown): unknown[] | null => {
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === 'object' && Array.isArray((val as { verdicts?: unknown }).verdicts)) {
+      return (val as { verdicts: unknown[] }).verdicts;
+    }
+    return null;
+  };
+
+  try {
+    const direct = JSON.parse(candidate) as unknown;
+    const items = tryExtractFromParsed(direct);
+    if (items) return items;
+  } catch {
+    // Fall through to object / array slice extraction
+  }
+
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const obj = JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as unknown;
+      const items = tryExtractFromParsed(obj);
+      if (items) return items;
+    } catch {
+      // Fall through to array slice extraction
+    }
+  }
+
+  const arrayText = extractJsonArraySlice(candidate);
+  let parsedArray: unknown;
+  try {
+    parsedArray = JSON.parse(arrayText);
+  } catch (err) {
+    throw new Error(
+      `Failed to parse Triage JSON verdicts: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  if (!Array.isArray(parsedArray)) {
+    throw new Error('Triage response JSON must be a verdict array or { "verdicts": [...] } object.');
+  }
+  return parsedArray;
+}
+
 export function parseTriageBatchResponse(rawResponse: string): TriageVerdict[] {
   if (!rawResponse || !rawResponse.trim()) {
     throw new Error('Empty Triage response from LLM.');
   }
 
-  const jsonText = extractJsonArraySlice(rawResponse);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch (err) {
-    throw new Error(
-      `Failed to parse Triage JSON array: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-
-  if (!Array.isArray(parsed)) {
-    throw new Error('Triage response JSON must be an array of verdict objects.');
-  }
+  const parsed = extractVerdictItems(rawResponse);
 
   const verdicts: TriageVerdict[] = [];
   for (const item of parsed) {
