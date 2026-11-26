@@ -17,7 +17,7 @@ Runs *before* Stage 1 (`DOCUMENTER`) only when onboarding a new vertical slice (
 4. **Deliver Structured Handoff**: Return a concise briefing with verified API signatures, DOM selectors, edge cases, and recommended Section 6 rules for the target `docs/components/<slice>.md`.
 
 ### Mode 2: Standalone Dependency & Model Drift Audit
-Runs standalone on request to check pinned `package.json` dependencies and default model slugs (`agy models`, Gemini API model IDs) against current upstream releases without mutating repository files.
+Runs standalone on request to audit pinned `package.json` dependencies (`npm outdated`, `npm audit --omit=dev`) and verify default `agy` model slugs (`gemini-3.8-flash-low`, `gemini-4-argon-high`) against `agy models` by running `npm run audit:drift` (`node ./scripts/audit-drift.mjs`) first without mutating repository files.
 
 ---
 
