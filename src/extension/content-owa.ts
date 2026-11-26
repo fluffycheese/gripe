@@ -88,28 +88,39 @@ type ContentCommand =
     }
   }
 
+  function isPaneBodyPopulated(pane: HTMLElement): boolean {
+    const heading =
+      pane.querySelector('h1, h2, [role="heading"]')?.textContent?.trim() || '';
+    const text = (pane.innerText || '').trim();
+    return text.length > heading.length + 60;
+  }
+
   async function waitForReadingPaneMutation(
     prevFingerprint: string,
-    timeoutMs = 2500
+    timeoutMs = 3500
   ): Promise<boolean> {
     const pane = getReadingPane();
     const initialFp = prevFingerprint;
     const immediate = getPaneFingerprint();
-    if (immediate && immediate !== initialFp) return true;
+    if (immediate && immediate !== initialFp && (!pane || isPaneBodyPopulated(pane))) {
+      await sleep(350);
+      return true;
+    }
 
-    return new Promise((resolve) => {
+    const mutated = await new Promise<boolean>((resolve) => {
       let settled = false;
+      let firstMutationAt = 0;
       let observer: MutationObserver | null = null;
       let pollId: ReturnType<typeof setInterval> | null = null;
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-      const finish = (mutated: boolean) => {
+      const finish = (didMutate: boolean) => {
         if (settled) return;
         settled = true;
         observer?.disconnect();
         if (pollId !== null) clearInterval(pollId);
         if (timeoutId !== null) clearTimeout(timeoutId);
-        resolve(mutated);
+        resolve(didMutate);
       };
 
       const check = () => {
@@ -117,9 +128,15 @@ type ContentCommand =
           finish(false);
           return;
         }
+        const activePane = getReadingPane();
         const nextFp = getPaneFingerprint();
         if (nextFp && nextFp !== initialFp) {
-          finish(true);
+          if (!firstMutationAt) firstMutationAt = Date.now();
+          const bodyReady = !activePane || isPaneBodyPopulated(activePane);
+          const settleElapsed = Date.now() - firstMutationAt;
+          if ((bodyReady && settleElapsed >= 450) || settleElapsed >= 1200) {
+            finish(true);
+          }
         }
       };
 
@@ -128,8 +145,15 @@ type ContentCommand =
         observer.observe(pane, { childList: true, subtree: true, characterData: true });
       }
       pollId = setInterval(check, 120);
-      timeoutId = setTimeout(() => finish(false), timeoutMs);
+      timeoutId = setTimeout(() => {
+        finish(Boolean(firstMutationAt) || (getPaneFingerprint() !== initialFp));
+      }, timeoutMs);
     });
+
+    if (mutated) {
+      await sleep(350);
+    }
+    return mutated;
   }
 
   async function submitSearch(query: string): Promise<void> {
@@ -342,7 +366,7 @@ type ContentCommand =
             row.scrollIntoView({ block: 'center' });
             row.click();
 
-            const mutated = await waitForReadingPaneMutation(prevFp, 2500);
+            const mutated = await waitForReadingPaneMutation(prevFp, 3500);
             const paneResult = mutated ? await readCurrentPane() : { heading: '', paneText: '' };
 
             // PaneLen: 0 fallback: always preserve thread using listRowSummary + any apiMessages

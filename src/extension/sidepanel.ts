@@ -126,6 +126,8 @@ const importMarkdownInput = el<HTMLTextAreaElement>('importMarkdownInput');
 const importMarkdownBtn = el<HTMLButtonElement>('importMarkdownBtn');
 const actionStatusText = el<HTMLDivElement>('actionStatusText');
 const reportActionsGroup = el<HTMLDivElement>('reportActionsGroup');
+const viewBriefingDocBtn = el<HTMLButtonElement>('viewBriefingDocBtn');
+const viewDossierDocBtn = el<HTMLButtonElement>('viewDossierDocBtn');
 const viewReportBtn = el<HTMLButtonElement>('viewReportBtn');
 const sideExportBriefingHtmlBtn = el<HTMLButtonElement>('sideExportBriefingHtmlBtn');
 const sideExportDossierHtmlBtn = el<HTMLButtonElement>('sideExportDossierHtmlBtn');
@@ -139,6 +141,14 @@ let activeInvestigation: Investigation = createEmptyInvestigation({
 let llmConfig: LlmExecutionConfig = { ...DEFAULT_LLM_CONFIG };
 let isSweeping = false;
 let isPaused = false;
+
+function openHtmlDocumentInNewTab(htmlContent: string): void {
+  const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  chrome.tabs.create({ url }, () => {
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  });
+}
 
 function slugFileName(title: string): string {
   const clean = (title || 'gripe-report')
@@ -221,9 +231,13 @@ function refreshAccountingAndPrompt(inv: Investigation): void {
 
   const hasContent = Object.keys(inv.threads).length > 0 || Boolean(inv.report);
   reportActionsGroup.classList.toggle('hidden', !hasContent);
-  viewReportBtn.textContent = inv.report
-    ? 'View Generated Report Dashboard ↗'
-    : 'Open Draft Report Dashboard ↗';
+  viewBriefingDocBtn.textContent = inv.report
+    ? 'View Executive Briefing (Easy Read) ↗'
+    : 'View Draft Executive Briefing ↗';
+  viewDossierDocBtn.textContent = inv.report
+    ? 'View Technical Dossier (Full Audit) ↗'
+    : 'View Draft Technical Dossier ↗';
+  viewReportBtn.textContent = 'Open Interactive Workspace Dashboard ↗';
 }
 
 function renderInvestigationSelector(): void {
@@ -598,6 +612,26 @@ function attachListeners(): void {
 
   importMarkdownBtn.addEventListener('click', () => {
     void handleImportMarkdown();
+  });
+
+  viewBriefingDocBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const html = renderExecutiveBriefingHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    openHtmlDocumentInNewTab(html);
+  });
+
+  viewDossierDocBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const html = renderTechnicalDossierHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    openHtmlDocumentInNewTab(html);
   });
 
   viewReportBtn.addEventListener('click', () => {

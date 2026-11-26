@@ -658,6 +658,33 @@ textarea:focus {
   display: none !important;
 }
 
+.a4-document-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.a4-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.a4-preview-frame {
+  width: 100%;
+  min-height: 760px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: #e2e8f0;
+  display: block;
+}
+
 @media (max-width: 960px) {
   .kpi-strip,
   .two-col {

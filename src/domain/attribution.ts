@@ -156,6 +156,12 @@ interface ParsedHeaderSegments {
   nonHeaderLines: string[];
 }
 
+const OWA_TIMESTAMP_LINE_RE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/20\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2})/i;
+const OWA_ACTION_OR_GREETING_RE =
+  /^(?:Reply(?:\s+all)?|Forward|High importance|Low importance|Show more|View more|Dear\b|Hi\b|Hello\b)/i;
+const OWA_GLYPH_ONLY_RE = /^[\uE000-\uF8FF\s;•·]+$/;
+
 function extractHeaderSegments(text: string): ParsedHeaderSegments {
   const fromLines: string[] = [];
   const toLines: string[] = [];
@@ -168,6 +174,23 @@ function extractHeaderSegments(text: string): ParsedHeaderSegments {
 
   const lines = text.split(/\r?\n/);
   let activeHeader: 'from' | 'to' | 'cc' | 'other' | null = null;
+  let hasCapturedForHeader = false;
+  let blankLinesSinceHeader = 0;
+  let headerContinuationCount = 0;
+
+  // Detect OWA DOM header pattern: <Initials>\n<Sender Name>\n...\nReply\n...\nTo:
+  const replyIdx = lines.findIndex((l, idx) => idx > 0 && idx < 18 && /^Reply(?:\s+all)?$/i.test(l.trim()));
+  if (replyIdx > 1) {
+    for (let j = replyIdx - 1; j >= 1; j--) {
+      const candidate = lines[j].trim();
+      if (!candidate || OWA_GLYPH_ONLY_RE.test(candidate)) continue;
+      if (/^[A-Z]{1,3}$/.test(candidate)) continue;
+      if (candidate.length <= 70 && !OWA_ACTION_OR_GREETING_RE.test(candidate)) {
+        fromLines.push(candidate);
+      }
+      break;
+    }
+  }
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -175,6 +198,9 @@ function extractHeaderSegments(text: string): ParsedHeaderSegments {
     if (headerMatch) {
       const label = headerMatch[1].toLowerCase();
       const value = headerMatch[2].trim();
+      hasCapturedForHeader = Boolean(value);
+      blankLinesSinceHeader = 0;
+      headerContinuationCount = 0;
       if (label === 'from' || label === 'sender') {
         activeHeader = 'from';
         if (value) fromLines.push(value);
@@ -191,17 +217,40 @@ function extractHeaderSegments(text: string): ParsedHeaderSegments {
     }
 
     if (!trimmed) {
+      if (activeHeader && activeHeader !== 'other' && !hasCapturedForHeader && blankLinesSinceHeader === 0) {
+        blankLinesSinceHeader++;
+        continue;
+      }
       activeHeader = null;
       nonHeaderLines.push(line);
       continue;
     }
 
-    // Wrapped header continuation (e.g. indented line or semicolon-separated recipients on next line)
-    if (activeHeader && activeHeader !== 'other' && (/^\s+/.test(line) || /<[^>]+@[^>]+>/.test(trimmed))) {
-      if (activeHeader === 'from') fromLines.push(trimmed);
-      else if (activeHeader === 'to') toLines.push(trimmed);
-      else if (activeHeader === 'cc') ccLines.push(trimmed);
-      continue;
+    if (activeHeader && activeHeader !== 'other') {
+      if (OWA_GLYPH_ONLY_RE.test(trimmed)) {
+        continue;
+      }
+      if (OWA_TIMESTAMP_LINE_RE.test(trimmed) || OWA_ACTION_OR_GREETING_RE.test(trimmed)) {
+        activeHeader = null;
+        nonHeaderLines.push(line);
+        continue;
+      }
+
+      const looksLikeWrappedRecipient =
+        /^\s+/.test(line) ||
+        /<[^>]+@[^>]+>/.test(trimmed) ||
+        (headerContinuationCount < 10 &&
+          trimmed.length <= 90 &&
+          !/[.!?]$/.test(trimmed));
+
+      if (looksLikeWrappedRecipient) {
+        if (activeHeader === 'from') fromLines.push(trimmed);
+        else if (activeHeader === 'to') toLines.push(trimmed);
+        else if (activeHeader === 'cc') ccLines.push(trimmed);
+        hasCapturedForHeader = true;
+        headerContinuationCount++;
+        continue;
+      }
     }
 
     activeHeader = null;
@@ -280,6 +329,11 @@ export function matchParticipantsForThread(
     if (participantMatchesText(toCombined, participant)) matched.add('to');
     if (participantMatchesText(ccCombined, participant)) matched.add('cc');
     if (participantMatchesText(bodyCombined, participant)) matched.add('body');
+
+    // Fallback: credit listRowSummary if no header/body channel matched yet
+    if (matched.size === 0 && thread.listRowSummary && participantMatchesText(thread.listRowSummary, participant)) {
+      matched.add('body');
+    }
 
     if (matched.size > 0) {
       hits[participant.id] = CHANNEL_ORDER.filter((ch) => matched.has(ch));
