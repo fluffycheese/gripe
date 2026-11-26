@@ -13,7 +13,7 @@ The Researcher Sub-Agent acts as the upstream technical and forensic reconnaissa
 Runs *before* Stage 1 (`DOCUMENTER`) only when onboarding a new vertical slice (such as `B-001` Active-Thread Copilot) or integrating a new external LLM API / browser capability:
 1. **Verify Browser & OWA Constraints**: Check Chrome/Brave Manifest V3 permissions, Content Security Policy (CSP) constraints, `chrome.sidePanel` behavior, and `world: "MAIN"` script injection requirements.
 2. **Verify Local & Cloud LLM Contracts**: Check local CLI flags (such as `agy -p --help` and `agy models`) or REST endpoint schemas (Gemini API, OpenRouter PKCE OAuth, Anthropic, OpenAI, Ollama).
-3. **Inspect Reference Datasets Read-Only**: When benchmarking deterministic pre-parsing or noise filtering against real-world OWA exports (such as `/home/stevej/git/highclere-compliance-evidence/raw-email-exports/outlook_full_threads.json`), read the external file strictly in read-only mode without copying private data into `gripe`.
+3. **Inspect Reference Datasets Read-Only**: When benchmarking deterministic pre-parsing or noise filtering against real-world OWA exports (such as local gitignored exports in `cases/`), read the external file strictly in read-only mode without copying private data into `gripe`.
 4. **Deliver Structured Handoff**: Return a concise briefing with verified API signatures, DOM selectors, edge cases, and recommended Section 6 rules for the target `docs/components/<slice>.md`.
 
 ### Mode 2: Standalone Dependency & Model Drift Audit
