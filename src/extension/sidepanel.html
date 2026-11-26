@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GRIPE Side Panel</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon/favicon-32x32.png" />
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand-group">
+      <img class="brand-logo" src="assets/img/logo-transparent1.png" alt="GRIPE logo" width="28" height="28" />
+      <div class="brand-title-wrap">
+        <span class="brand-wordmark">GRIPE</span>
+        <span class="brand-subtitle">Client-first Outlook Web triage</span>
+      </div>
+    </div>
+    <div class="owa-status-wrap">
+      <button id="owaStatusPill" class="status-pill is-warning" type="button" title="Click to re-check Outlook Web tab">
+        <span class="status-dot"></span>
+        <span id="owaStatusText">Checking OWA...</span>
+      </button>
+      <button id="openOwaBtn" class="btn btn-sm btn-secondary hidden" type="button">Open Outlook Web ↗</button>
+    </div>
+  </header>
+
+  <nav class="mode-tabs no-print" aria-label="GRIPE modes">
+    <button class="mode-tab is-active" type="button" data-mode="investigate">Investigate</button>
+    <button class="mode-tab" type="button" data-mode="current-thread">Current Thread</button>
+  </nav>
+
+  <main id="investigateView" class="shell">
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Active Investigation</h2>
+        <button id="newInvestigationBtn" class="btn btn-sm btn-secondary" type="button">+ New</button>
+      </div>
+      <div class="row">
+        <select id="investigationSelect" aria-label="Select active Investigation"></select>
+        <button id="openDashboardBtn" class="btn btn-sm btn-link" type="button">Open Full Dashboard ↗</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Investigation Brief</h2>
+        <span class="eyebrow">Stage 0</span>
+      </div>
+
+      <div class="field">
+        <label for="invTitleInput">Title</label>
+        <input id="invTitleInput" type="text" placeholder="e.g. Q3 Legacy Payment Compliance Review" />
+      </div>
+
+      <div class="field">
+        <label for="goalInput">Investigation Goal</label>
+        <textarea id="goalInput" placeholder="Describe what evidence, risks, or timelines this investigation must uncover..."></textarea>
+      </div>
+
+      <div class="field">
+        <label for="keywordsInput">Keywords / Search Phrases</label>
+        <textarea id="keywordsInput" class="mono" placeholder="sagepay, opayo, pci, legacy, backup"></textarea>
+        <span class="field-hint">Comma or newline separated. Zero M365 admin consent required.</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="maxRowsInput">Max rows / keyword</label>
+          <input id="maxRowsInput" class="mono" type="number" min="1" max="500" value="100" />
+        </div>
+        <label class="checkbox-row">
+          <input id="fromMeCheckbox" type="checkbox" />
+          <span>Restrict to <code>from:me</code></span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label for="participantsInput">Tracked Participants (optional)</label>
+        <textarea id="participantsInput" placeholder="Jane Doe <jane@example.com> | Security Lead | J. Doe"></textarea>
+        <span class="field-hint">One per line or comma separated: Name &lt;email&gt; | Role | aliases</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="participantModeSelect">Participant Filter</label>
+          <select id="participantModeSelect">
+            <option value="spotlight">Spotlight (keep all)</option>
+            <option value="strict_filter">Strict Filter</option>
+          </select>
+        </div>
+        <div class="field" style="justify-content: flex-end;">
+          <button id="saveBriefBtn" class="btn btn-secondary" type="button" style="margin-top: 18px;">Save Brief</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Outlook Web Sweep</h2>
+        <span class="eyebrow" id="sweepPhaseBadge">Ready</span>
+      </div>
+
+      <div class="row">
+        <button id="startSweepBtn" class="btn btn-primary" type="button" style="flex: 1;">Start / Delta Sweep</button>
+        <button id="pauseSweepBtn" class="btn btn-warning hidden" type="button">Pause</button>
+        <button id="stopSweepBtn" class="btn btn-danger hidden" type="button">Stop</button>
+      </div>
+
+      <div class="progress-track" aria-label="Sweep progress">
+        <div id="sweepProgressBar" class="progress-fill"></div>
+      </div>
+      <div id="sweepStatusText" class="status-line">Ready to sweep authenticated Outlook Web tab.</div>
+
+      <div class="accounting-badge" id="accountingBadge">
+        <span id="accountingSummaryText">Raw 0 -> Unique 0 = 0 Substantive + 0 Excluded</span>
+        <span id="accountingBalancedPill" class="accounting-pill is-balanced">Balanced</span>
+      </div>
+    </section>
+
+    <details class="panel-disclosure no-print" id="promptDisclosure">
+      <summary>
+        <span>Prompt Preview &amp; Handoff</span>
+        <span id="promptStatsBadge" class="eyebrow">0 threads</span>
+      </summary>
+      <div class="disclosure-body">
+        <div class="field">
+          <label for="promptPreviewText">Dynamic Prompt &amp; Pre-Parsed Evidence</label>
+          <textarea id="promptPreviewText" class="mono" readonly style="min-height: 110px;"></textarea>
+        </div>
+        <button id="copyPromptBtn" class="btn btn-secondary btn-full" type="button">Copy Dynamic Prompt &amp; Clean Evidence</button>
+      </div>
+    </details>
+
+    <details class="panel-disclosure no-print" id="llmSettingsDisclosure">
+      <summary>
+        <span>LLM Mode Settings</span>
+        <span id="llmModeBadge" class="eyebrow">local_cli</span>
+      </summary>
+      <div class="disclosure-body">
+        <div class="field">
+          <label for="llmModeSelect">Execution Mode</label>
+          <select id="llmModeSelect">
+            <option value="local_cli">Local agy CLI (127.0.0.1:43110)</option>
+            <option value="direct_api">Direct REST API (Extension Origin)</option>
+            <option value="prompt_handoff">Zero-Login Prompt Handoff</option>
+          </select>
+        </div>
+
+        <div id="localCliFields" class="field">
+          <label for="bridgeUrlInput">Local Bridge URL</label>
+          <div class="row">
+            <input id="bridgeUrlInput" class="mono" type="url" value="http://127.0.0.1:43110" />
+            <button id="checkBridgeBtn" class="btn btn-sm btn-secondary" type="button">Check</button>
+          </div>
+          <span id="bridgeStatusText" class="field-hint">Run <code>npm run bridge</code> locally for agy -p mode.</span>
+        </div>
+
+        <div id="directApiFields" class="hidden" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="field">
+            <label for="vendorSelect">REST Vendor</label>
+            <select id="vendorSelect">
+              <option value="gemini">Google Gemini</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI</option>
+              <option value="ollama">Local Ollama (localhost:11434)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="apiKeyInput">API Key</label>
+            <input id="apiKeyInput" class="mono" type="password" placeholder="Stored locally in extension storage" />
+          </div>
+          <div class="field">
+            <label for="apiEndpointInput">Custom Endpoint (optional)</label>
+            <input id="apiEndpointInput" class="mono" type="url" placeholder="Default vendor endpoint" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="triageModelInput">Stage 1 Triage Model</label>
+            <input id="triageModelInput" class="mono" type="text" value="gemini-3.8-flash-low" />
+          </div>
+          <div class="field">
+            <label for="synthesisModelInput">Stage 2 Synthesis Model</label>
+            <input id="synthesisModelInput" class="mono" type="text" value="gemini-4-argon-high" />
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <section class="panel no-print">
+      <div class="panel-header">
+        <h2 class="panel-title">Triage &amp; Report</h2>
+        <span class="eyebrow">Stages 1-2</span>
+      </div>
+      <button id="runTriageBtn" class="btn btn-primary btn-full" type="button">Run Triage &amp; Report</button>
+
+      <details class="panel-disclosure" id="importMarkdownDisclosure" style="padding: 8px 10px;">
+        <summary>
+          <span>Import AI Markdown -> Render Report</span>
+        </summary>
+        <div class="disclosure-body">
+          <textarea id="importMarkdownInput" placeholder="Paste Markdown returned by your AI assistant using the Prompt Handoff headings..."></textarea>
+          <button id="importMarkdownBtn" class="btn btn-secondary btn-full" type="button">Import AI Markdown &amp; Build Report</button>
+        </div>
+      </details>
+
+      <div id="actionStatusText" class="alert-banner hidden"></div>
+    </section>
+
+    <div class="footer-note no-print">fluffycheese · GRIPE v0.1.0 · Client-first parsing</div>
+  </main>
+
+  <section id="currentThreadView" class="shell hidden">
+    <div class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Current Thread Copilot</h2>
+        <span class="eyebrow">Backlog B-001</span>
+      </div>
+      <p class="status-line" style="margin: 0;">
+        Reserved workspace for single-thread summarization and guided reply drafting on the currently open Outlook Web conversation.
+      </p>
+      <div class="alert-banner">
+        Active-Thread Copilot (<code>B-001</code>) is queued as the post-MVP slice. Use the <strong>Investigate</strong> tab to run multi-keyword sweeps, deterministic attribution, and dual A4 report generation.
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
