@@ -1148,6 +1148,16 @@ async function persistActiveInvestigation(inv: Investigation): Promise<void> {
   investigations = await listInvestigations();
 }
 
+async function reloadFromStorage(targetId?: string): Promise<void> {
+  if (runTriageBtn.disabled) return;
+  investigations = await listInvestigations();
+  if (investigations.length === 0) return;
+  const resolvedId = targetId || (await getActiveInvestigationId()) || activeInvestigation.id;
+  const matched = investigations.find((i) => i.id === resolvedId);
+  activeInvestigation = matched ?? investigations[0];
+  renderAll();
+}
+
 async function handleRunTriage(): Promise<void> {
   const storedCfg = await getLlmConfig();
   llmConfig = { ...DEFAULT_LLM_CONFIG, ...storedCfg };
@@ -1284,6 +1294,16 @@ function attachListeners(): void {
 
   printPdfBtn.addEventListener('click', () => {
     window.print();
+  });
+
+  chrome.runtime.onMessage.addListener((msg: { type?: string; investigationId?: string }) => {
+    if (msg && msg.type === 'INVESTIGATION_UPDATED') {
+      void reloadFromStorage(msg.investigationId);
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    void reloadFromStorage();
   });
 }
 

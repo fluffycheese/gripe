@@ -5,7 +5,12 @@ import {
 } from '../domain/llm-providers.js';
 import { computeAuditAccounting, preParseAndMergeSweep } from '../domain/pre-parser.js';
 import { buildPromptHandoffBundle, parseImportedMarkdownReport } from '../domain/prompts.js';
-import { buildCompleteReportBundle } from '../domain/reports.js';
+import {
+  buildCompleteReportBundle,
+  renderExecutiveBriefingHtml,
+  renderTechnicalDossierHtml,
+  renderTechnicalDossierMarkdown
+} from '../domain/reports.js';
 import type {
   DirectApiVendor,
   Investigation,
@@ -120,6 +125,12 @@ const runTriageBtn = el<HTMLButtonElement>('runTriageBtn');
 const importMarkdownInput = el<HTMLTextAreaElement>('importMarkdownInput');
 const importMarkdownBtn = el<HTMLButtonElement>('importMarkdownBtn');
 const actionStatusText = el<HTMLDivElement>('actionStatusText');
+const reportActionsGroup = el<HTMLDivElement>('reportActionsGroup');
+const viewReportBtn = el<HTMLButtonElement>('viewReportBtn');
+const sideExportBriefingHtmlBtn = el<HTMLButtonElement>('sideExportBriefingHtmlBtn');
+const sideExportDossierHtmlBtn = el<HTMLButtonElement>('sideExportDossierHtmlBtn');
+const sideExportDossierMdBtn = el<HTMLButtonElement>('sideExportDossierMdBtn');
+const sideExportJsonBtn = el<HTMLButtonElement>('sideExportJsonBtn');
 
 let investigations: Investigation[] = [];
 let activeInvestigation: Investigation = createEmptyInvestigation({
@@ -128,6 +139,28 @@ let activeInvestigation: Investigation = createEmptyInvestigation({
 let llmConfig: LlmExecutionConfig = { ...DEFAULT_LLM_CONFIG };
 let isSweeping = false;
 let isPaused = false;
+
+function slugFileName(title: string): string {
+  const clean = (title || 'gripe-report')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'gripe-report';
+}
+
+function downloadTextFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 1200);
+}
 
 function showActionStatus(
   message: string,
@@ -185,6 +218,12 @@ function refreshAccountingAndPrompt(inv: Investigation): void {
   const bundle = buildPromptHandoffBundle(inv, accounting);
   promptStatsBadge.textContent = `${bundle.stats.candidateCount} threads (~${bundle.stats.approxTokens} tok)`;
   promptPreviewText.value = bundle.promptText;
+
+  const hasContent = Object.keys(inv.threads).length > 0 || Boolean(inv.report);
+  reportActionsGroup.classList.toggle('hidden', !hasContent);
+  viewReportBtn.textContent = inv.report
+    ? 'View Generated Report Dashboard ↗'
+    : 'Open Draft Report Dashboard ↗';
 }
 
 function renderInvestigationSelector(): void {
@@ -228,6 +267,9 @@ async function persistActiveInvestigation(inv: Investigation): Promise<void> {
 
   renderInvestigationSelector();
   refreshAccountingAndPrompt(inv);
+  chrome.runtime
+    .sendMessage({ type: 'INVESTIGATION_UPDATED', investigationId: inv.id })
+    .catch(() => {});
 }
 
 function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
@@ -388,6 +430,10 @@ async function handleRunTriage(): Promise<void> {
       `Report complete: ${result.accounting.substantiveEvidenceCount} Substantive Evidence, ${result.accounting.automatedNoiseCount + result.accounting.boilerplateNoiseCount} Excluded.`,
       'ok'
     );
+    void chrome.runtime.sendMessage({
+      type: 'OPEN_DASHBOARD',
+      investigationId: result.investigation.id
+    });
   } catch (err) {
     showActionStatus(err instanceof Error ? err.message : String(err), 'err');
   } finally {
@@ -431,6 +477,10 @@ async function handleImportMarkdown(): Promise<void> {
   };
   await persistActiveInvestigation(nextInv);
   showActionStatus('Imported AI Markdown and rendered Executive Briefing & Technical Dossier.', 'ok');
+  void chrome.runtime.sendMessage({
+    type: 'OPEN_DASHBOARD',
+    investigationId: nextInv.id
+  });
 }
 
 function attachListeners(): void {
@@ -548,6 +598,59 @@ function attachListeners(): void {
 
   importMarkdownBtn.addEventListener('click', () => {
     void handleImportMarkdown();
+  });
+
+  viewReportBtn.addEventListener('click', () => {
+    void chrome.runtime.sendMessage({
+      type: 'OPEN_DASHBOARD',
+      investigationId: activeInvestigation.id
+    });
+  });
+
+  sideExportBriefingHtmlBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const slug = slugFileName(activeInvestigation.title);
+    const html = renderExecutiveBriefingHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    downloadTextFile(`${slug}-executive-briefing.html`, html, 'text/html;charset=utf-8');
+    showActionStatus(`Downloaded ${slug}-executive-briefing.html`, 'ok');
+  });
+
+  sideExportDossierHtmlBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const slug = slugFileName(activeInvestigation.title);
+    const html = renderTechnicalDossierHtml(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    downloadTextFile(`${slug}-technical-dossier.html`, html, 'text/html;charset=utf-8');
+    showActionStatus(`Downloaded ${slug}-technical-dossier.html`, 'ok');
+  });
+
+  sideExportDossierMdBtn.addEventListener('click', () => {
+    const accounting = computeAuditAccounting(activeInvestigation);
+    const slug = slugFileName(activeInvestigation.title);
+    const md = renderTechnicalDossierMarkdown(
+      activeInvestigation,
+      accounting,
+      activeInvestigation.report ?? undefined
+    );
+    downloadTextFile(`${slug}-technical-dossier.md`, md, 'text/markdown;charset=utf-8');
+    showActionStatus(`Downloaded ${slug}-technical-dossier.md`, 'ok');
+  });
+
+  sideExportJsonBtn.addEventListener('click', () => {
+    const slug = slugFileName(activeInvestigation.title);
+    downloadTextFile(
+      `${slug}-investigation.json`,
+      JSON.stringify(activeInvestigation, null, 2),
+      'application/json;charset=utf-8'
+    );
+    showActionStatus(`Downloaded ${slug}-investigation.json`, 'ok');
   });
 
   chrome.runtime.onMessage.addListener((msg: RuntimeEvent) => {
