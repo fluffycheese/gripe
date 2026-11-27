@@ -3,7 +3,11 @@ import {
   checkLocalBridgeHealth,
   runInvestigationTriageAndSynthesis
 } from '../domain/llm-providers.js';
-import { computeAuditAccounting, preParseAndMergeSweep } from '../domain/pre-parser.js';
+import {
+  computeAuditAccounting,
+  parseImportedJsonPayload,
+  preParseAndMergeSweep
+} from '../domain/pre-parser.js';
 import { buildPromptHandoffBundle, parseImportedMarkdownReport } from '../domain/prompts.js';
 import {
   buildCompleteReportBundle,
@@ -12,6 +16,7 @@ import {
   renderTechnicalDossierMarkdown
 } from '../domain/reports.js';
 import type {
+  AuditAccounting,
   DirectApiVendor,
   Investigation,
   LlmExecutionConfig,
@@ -68,6 +73,7 @@ interface SweepErrorMessage {
 }
 
 type RuntimeEvent = SweepProgressMessage | SweepCompleteMessage | SweepErrorMessage;
+type WizardStep = 1 | 2 | 3 | 4;
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -86,6 +92,31 @@ const investigationSelect = el<HTMLSelectElement>('investigationSelect');
 const newInvestigationBtn = el<HTMLButtonElement>('newInvestigationBtn');
 const openDashboardBtn = el<HTMLButtonElement>('openDashboardBtn');
 
+const wizCards: Record<WizardStep, HTMLElement> = {
+  1: el<HTMLElement>('wizStep1'),
+  2: el<HTMLElement>('wizStep2'),
+  3: el<HTMLElement>('wizStep3'),
+  4: el<HTMLElement>('wizStep4')
+};
+const wizTriggers: Record<WizardStep, HTMLButtonElement> = {
+  1: el<HTMLButtonElement>('wizTrigger1'),
+  2: el<HTMLButtonElement>('wizTrigger2'),
+  3: el<HTMLButtonElement>('wizTrigger3'),
+  4: el<HTMLButtonElement>('wizTrigger4')
+};
+const wizSummaries: Record<WizardStep, HTMLSpanElement> = {
+  1: el<HTMLSpanElement>('wizSummary1'),
+  2: el<HTMLSpanElement>('wizSummary2'),
+  3: el<HTMLSpanElement>('wizSummary3'),
+  4: el<HTMLSpanElement>('wizSummary4')
+};
+const wizChevrons: Record<WizardStep, HTMLSpanElement> = {
+  1: el<HTMLSpanElement>('wizChevron1'),
+  2: el<HTMLSpanElement>('wizChevron2'),
+  3: el<HTMLSpanElement>('wizChevron3'),
+  4: el<HTMLSpanElement>('wizChevron4')
+};
+
 const invTitleInput = el<HTMLInputElement>('invTitleInput');
 const goalInput = el<HTMLTextAreaElement>('goalInput');
 const keywordsInput = el<HTMLTextAreaElement>('keywordsInput');
@@ -93,6 +124,8 @@ const maxRowsInput = el<HTMLInputElement>('maxRowsInput');
 const fromMeCheckbox = el<HTMLInputElement>('fromMeCheckbox');
 const participantsInput = el<HTMLTextAreaElement>('participantsInput');
 const participantModeSelect = el<HTMLSelectElement>('participantModeSelect');
+const participantsSummaryBadge = el<HTMLSpanElement>('participantsSummaryBadge');
+const limitsSummaryBadge = el<HTMLSpanElement>('limitsSummaryBadge');
 const saveBriefBtn = el<HTMLButtonElement>('saveBriefBtn');
 
 const sweepPhaseBadge = el<HTMLSpanElement>('sweepPhaseBadge');
@@ -103,6 +136,8 @@ const sweepProgressBar = el<HTMLDivElement>('sweepProgressBar');
 const sweepStatusText = el<HTMLDivElement>('sweepStatusText');
 const accountingSummaryText = el<HTMLSpanElement>('accountingSummaryText');
 const accountingBalancedPill = el<HTMLSpanElement>('accountingBalancedPill');
+const sideJsonFileInput = el<HTMLInputElement>('sideJsonFileInput');
+const sideJsonStatus = el<HTMLDivElement>('sideJsonStatus');
 
 const promptStatsBadge = el<HTMLSpanElement>('promptStatsBadge');
 const promptPreviewText = el<HTMLTextAreaElement>('promptPreviewText');
@@ -120,11 +155,19 @@ const apiKeyInput = el<HTMLInputElement>('apiKeyInput');
 const apiEndpointInput = el<HTMLInputElement>('apiEndpointInput');
 const triageModelInput = el<HTMLInputElement>('triageModelInput');
 const synthesisModelInput = el<HTMLInputElement>('synthesisModelInput');
+const automatedRunBox = el<HTMLDivElement>('automatedRunBox');
+const promptHandoffBox = el<HTMLDivElement>('promptHandoffBox');
 
 const runTriageBtn = el<HTMLButtonElement>('runTriageBtn');
+const triageProgressWrap = el<HTMLDivElement>('triageProgressWrap');
+const triageStatusLabel = el<HTMLSpanElement>('triageStatusLabel');
+const triageTimerText = el<HTMLSpanElement>('triageTimerText');
+const triageProgressBar = el<HTMLDivElement>('triageProgressBar');
 const importMarkdownInput = el<HTMLTextAreaElement>('importMarkdownInput');
 const importMarkdownBtn = el<HTMLButtonElement>('importMarkdownBtn');
 const actionStatusText = el<HTMLDivElement>('actionStatusText');
+
+const reportReadySummary = el<HTMLDivElement>('reportReadySummary');
 const reportActionsGroup = el<HTMLDivElement>('reportActionsGroup');
 const viewBriefingDocBtn = el<HTMLButtonElement>('viewBriefingDocBtn');
 const viewDossierDocBtn = el<HTMLButtonElement>('viewDossierDocBtn');
@@ -141,6 +184,9 @@ let activeInvestigation: Investigation = createEmptyInvestigation({
 let llmConfig: LlmExecutionConfig = { ...DEFAULT_LLM_CONFIG };
 let isSweeping = false;
 let isPaused = false;
+let isTriaging = false;
+let activeWizardStep: WizardStep = 1;
+let bridgeCheckedThisOpen = false;
 
 function openHtmlDocumentInNewTab(htmlContent: string): void {
   const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
@@ -176,6 +222,11 @@ function showActionStatus(
   message: string,
   tone: 'ok' | 'warn' | 'err' | 'neutral' = 'neutral'
 ): void {
+  if (!message) {
+    actionStatusText.textContent = '';
+    actionStatusText.className = 'alert-banner hidden';
+    return;
+  }
   actionStatusText.textContent = message;
   actionStatusText.className = 'alert-banner';
   if (tone === 'ok') actionStatusText.classList.add('is-ok');
@@ -204,6 +255,113 @@ function parseKeywordsInput(raw: string): string[] {
   );
 }
 
+function determineRecommendedWizardStep(inv: Investigation): WizardStep {
+  if (inv.report) return 4;
+  if (Object.keys(inv.threads).length > 0) return 3;
+  if (inv.brief.keywords.length > 0) return 2;
+  return 1;
+}
+
+function setActiveWizardStep(step: WizardStep, scroll = true): void {
+  activeWizardStep = step;
+  for (const idx of [1, 2, 3, 4] as WizardStep[]) {
+    const expanded = idx === step;
+    wizCards[idx].classList.toggle('is-expanded', expanded);
+    wizTriggers[idx].setAttribute('aria-expanded', String(expanded));
+    wizChevrons[idx].textContent = expanded ? '-' : '+';
+  }
+  if (step === 3 && llmConfig.mode === 'local_cli' && !bridgeCheckedThisOpen) {
+    bridgeCheckedThisOpen = true;
+    void handleCheckBridge();
+  }
+  if (scroll) {
+    wizCards[step].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+function updateSummaryPill(elNode: HTMLSpanElement, label: string, tone: 'done' | 'active' | 'pending' | 'neutral'): void {
+  elNode.textContent = label;
+  elNode.className = 'wiz-summary-pill';
+  if (tone === 'done') elNode.classList.add('is-done');
+  else if (tone === 'active') elNode.classList.add('is-active');
+  else if (tone === 'pending') elNode.classList.add('is-pending');
+}
+
+function updateWizardSummaries(inv: Investigation, accounting: AuditAccounting): void {
+  const kwCount = inv.brief.keywords.length;
+  const partCount = inv.brief.participants.length;
+  const maxRows = inv.brief.maxRowsPerKeyword || 100;
+
+  participantsSummaryBadge.textContent = `${partCount} tracked${
+    inv.brief.participantMode === 'strict_filter' ? ' (strict)' : ''
+  }`;
+  limitsSummaryBadge.textContent = `${maxRows} rows/kw · ${inv.brief.fromMeOnly ? 'from:me' : 'All mail'}`;
+
+  if (kwCount > 0) {
+    updateSummaryPill(wizSummaries[1], `${kwCount} keyword(s)`, 'done');
+  } else {
+    updateSummaryPill(wizSummaries[1], 'Add keywords', 'pending');
+  }
+
+  const excluded = accounting.automatedNoiseCount + accounting.boilerplateNoiseCount;
+  if (isSweeping) {
+    updateSummaryPill(wizSummaries[2], isPaused ? 'Paused' : 'Sweeping...', 'active');
+  } else if (accounting.totalUniqueThreads > 0) {
+    updateSummaryPill(
+      wizSummaries[2],
+      `${accounting.totalUniqueThreads} emails (${excluded} noise)`,
+      'done'
+    );
+  } else {
+    updateSummaryPill(wizSummaries[2], 'No emails yet', activeWizardStep === 2 ? 'active' : 'neutral');
+  }
+
+  const modeShort =
+    llmConfig.mode === 'local_cli'
+      ? 'Local agy'
+      : llmConfig.mode === 'direct_api'
+        ? llmConfig.vendor.toUpperCase()
+        : 'Copy & Paste';
+  if (isTriaging) {
+    updateSummaryPill(wizSummaries[3], 'Analyzing...', 'active');
+  } else if (inv.report) {
+    updateSummaryPill(
+      wizSummaries[3],
+      `Done (${accounting.substantiveEvidenceCount} hits)`,
+      'done'
+    );
+  } else if (accounting.totalUniqueThreads > 0) {
+    updateSummaryPill(
+      wizSummaries[3],
+      `${modeShort} · ${accounting.unclassifiedCount || accounting.totalUniqueThreads} queued`,
+      activeWizardStep === 3 ? 'active' : 'pending'
+    );
+  } else {
+    updateSummaryPill(wizSummaries[3], modeShort, 'neutral');
+  }
+
+  if (inv.report) {
+    updateSummaryPill(wizSummaries[4], `${accounting.substantiveEvidenceCount} findings`, 'done');
+    reportReadySummary.textContent = '';
+    const strong = document.createElement('strong');
+    strong.textContent = 'Reports ready: ';
+    reportReadySummary.appendChild(strong);
+    reportReadySummary.appendChild(
+      document.createTextNode(
+        `${accounting.directEvidenceCount} Priority Warnings, ${accounting.relevantContextCount} Context records (${excluded} noise filtered cleanly). Open the Easy-Read Executive Briefing or Full Technical Dossier directly in a tab below.`
+      )
+    );
+  } else if (accounting.totalUniqueThreads > 0) {
+    updateSummaryPill(wizSummaries[4], 'Draft ready', 'pending');
+    reportReadySummary.textContent =
+      `${accounting.totalUniqueThreads} emails collected. You can open a deterministic draft preview below, or finish Step 3 (AI Triage) for full plain-English narrative.`;
+  } else {
+    updateSummaryPill(wizSummaries[4], 'Pending', 'neutral');
+    reportReadySummary.textContent =
+      'Collect emails in Step 2 and run AI Triage in Step 3 to view your Executive Briefing and Technical Dossier.';
+  }
+}
+
 function syncFormFromInvestigation(inv: Investigation): void {
   invTitleInput.value = inv.title;
   goalInput.value = inv.brief.goal;
@@ -219,7 +377,7 @@ function syncFormFromInvestigation(inv: Investigation): void {
 function refreshAccountingAndPrompt(inv: Investigation): void {
   const accounting = computeAuditAccounting(inv);
   const excluded = accounting.automatedNoiseCount + accounting.boilerplateNoiseCount;
-  accountingSummaryText.textContent = `Raw ${accounting.rawCaptureCount} -> Unique ${accounting.totalUniqueThreads} = ${accounting.substantiveEvidenceCount} Substantive + ${excluded} Excluded`;
+  accountingSummaryText.textContent = `Collected: ${accounting.totalUniqueThreads} unique emails (${accounting.rawCaptureCount} hits · ${excluded} noise filtered)`;
   accountingBalancedPill.textContent = accounting.isBalanced ? 'Balanced' : 'Check';
   accountingBalancedPill.className = `accounting-pill ${
     accounting.isBalanced ? 'is-balanced' : 'is-pending'
@@ -237,7 +395,9 @@ function refreshAccountingAndPrompt(inv: Investigation): void {
   viewDossierDocBtn.textContent = inv.report
     ? 'View Technical Dossier (Full Audit) ↗'
     : 'View Draft Technical Dossier ↗';
-  viewReportBtn.textContent = 'Open Interactive Workspace Dashboard ↗';
+  viewReportBtn.textContent = 'Open Full Interactive Dashboard ↗';
+
+  updateWizardSummaries(inv, accounting);
 }
 
 function renderInvestigationSelector(): void {
@@ -299,11 +459,10 @@ function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
 
   localCliFields.classList.toggle('hidden', llmConfig.mode !== 'local_cli');
   directApiFields.classList.toggle('hidden', llmConfig.mode !== 'direct_api');
+  automatedRunBox.classList.toggle('hidden', llmConfig.mode === 'prompt_handoff');
+  promptHandoffBox.classList.toggle('hidden', llmConfig.mode !== 'prompt_handoff');
 
-  runTriageBtn.textContent =
-    llmConfig.mode === 'prompt_handoff'
-      ? 'Copy Prompt Bundle (Handoff Mode)'
-      : 'Run Triage & Report';
+  updateWizardSummaries(activeInvestigation, computeAuditAccounting(activeInvestigation));
 }
 
 async function readAndSaveLlmConfig(): Promise<LlmExecutionConfig> {
@@ -329,6 +488,7 @@ function updateSweepControls(running: boolean, paused: boolean): void {
   stopSweepBtn.classList.toggle('hidden', !running);
   pauseSweepBtn.textContent = paused ? 'Resume' : 'Pause';
   sweepPhaseBadge.textContent = running ? (paused ? 'Paused' : 'Running') : 'Ready';
+  updateWizardSummaries(activeInvestigation, computeAuditAccounting(activeInvestigation));
 }
 
 async function refreshOwaStatus(): Promise<void> {
@@ -371,14 +531,15 @@ async function handleCheckBridge(): Promise<void> {
   if (health.ok) {
     bridgeStatusText.textContent = `Bridge online (${health.runner || 'agy'} · ${health.platform || 'local'})`;
   } else {
-    bridgeStatusText.textContent = `Bridge offline: ${health.error || 'Run npm run bridge'}`;
+    bridgeStatusText.textContent = `Bridge offline: run npm run bridge`;
   }
 }
 
 async function handleStartSweep(): Promise<void> {
   const updated = readBriefIntoActiveInvestigation();
   if (updated.brief.keywords.length === 0) {
-    showActionStatus('Add at least one keyword before starting a sweep.', 'warn');
+    setActiveWizardStep(1);
+    showActionStatus('Add at least one keyword in Step 1 before starting a sweep.', 'warn');
     return;
   }
   await persistActiveInvestigation(updated);
@@ -404,11 +565,89 @@ async function handleStartSweep(): Promise<void> {
     sweepProgressBar.style.width = '0%';
     sweepStatusText.textContent =
       res?.error || 'Open and sign in to Outlook Web before starting a sweep.';
-    showActionStatus(sweepStatusText.textContent, 'err');
     return;
   }
 
   updateSweepControls(true, false);
+}
+
+async function handleInlineJsonImport(files: FileList | null): Promise<void> {
+  const file = files?.[0];
+  if (!file) return;
+  sideJsonStatus.classList.remove('hidden');
+  sideJsonStatus.textContent = `Importing ${file.name}...`;
+
+  try {
+    const parsedJson = JSON.parse(await file.text()) as unknown;
+    const imported = parseImportedJsonPayload(parsedJson);
+
+    if (imported.kind === 'gripe_investigation') {
+      const incoming = imported.investigation;
+      const activeHasData =
+        Object.keys(activeInvestigation.threads).length > 0 ||
+        Boolean(activeInvestigation.brief.goal.trim());
+      if (!activeHasData) {
+        await persistActiveInvestigation(incoming);
+        syncFormFromInvestigation(incoming);
+        sideJsonStatus.textContent = `Loaded "${incoming.title}" (${Object.keys(incoming.threads).length} emails).`;
+        setActiveWizardStep(incoming.report ? 4 : 3);
+        return;
+      }
+      const mergedBase: Investigation = {
+        ...activeInvestigation,
+        brief: {
+          ...activeInvestigation.brief,
+          keywords: Array.from(
+            new Set([...activeInvestigation.brief.keywords, ...incoming.brief.keywords])
+          ),
+          participants:
+            activeInvestigation.brief.participants.length > 0
+              ? activeInvestigation.brief.participants
+              : incoming.brief.participants
+        },
+        triageVerdicts: {
+          ...incoming.triageVerdicts,
+          ...activeInvestigation.triageVerdicts
+        }
+      };
+      const merged = preParseAndMergeSweep(mergedBase, Object.values(incoming.threads), {
+        keywordsSearched: incoming.brief.keywords
+      });
+      await persistActiveInvestigation(merged.investigation);
+      sideJsonStatus.textContent = `Merged ${merged.accounting.totalUniqueThreads} unique emails.`;
+      setActiveWizardStep(3);
+      return;
+    }
+
+    const mergedKeywords = Array.from(
+      new Set([...activeInvestigation.brief.keywords, ...imported.keywordsSearched])
+    );
+    const baseInv: Investigation = {
+      ...readBriefIntoActiveInvestigation(),
+      brief: {
+        ...readBriefIntoActiveInvestigation().brief,
+        keywords: mergedKeywords
+      }
+    };
+    const merged = preParseAndMergeSweep(baseInv, imported.rawThreads, {
+      keywordsSearched: imported.keywordsSearched
+    });
+    await persistActiveInvestigation(merged.investigation);
+    syncFormFromInvestigation(merged.investigation);
+    sideJsonStatus.textContent = `Imported ${imported.rawThreads.length} hits (${merged.accounting.totalUniqueThreads} unique emails).`;
+    setActiveWizardStep(3);
+  } catch (err) {
+    sideJsonStatus.textContent = `Import error: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    sideJsonFileInput.value = '';
+  }
+}
+
+function formatElapsedMmSs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
 }
 
 async function handleRunTriage(): Promise<void> {
@@ -418,40 +657,57 @@ async function handleRunTriage(): Promise<void> {
   if (cfg.mode === 'prompt_handoff') {
     await copyPromptBundleToClipboard();
     showActionStatus(
-      'Prompt Handoff bundle copied. Paste it into your AI chat, then import the Markdown response below.',
+      'Prompt copied. Paste it into your web AI chat, then paste the Markdown reply below.',
       'ok'
     );
     return;
   }
 
   if (Object.keys(inv.threads).length === 0) {
-    showActionStatus('Capture or import threads before running Triage & Report.', 'warn');
+    showActionStatus('Collect or import emails in Step 2 first.', 'warn');
+    setActiveWizardStep(2);
     return;
   }
 
+  isTriaging = true;
   runTriageBtn.disabled = true;
-  showActionStatus('Starting Stage 1 Triage & Stage 2 Synthesis...', 'neutral');
+  triageProgressWrap.classList.remove('hidden');
+  triageProgressBar.style.width = '5%';
+  triageStatusLabel.textContent = 'Starting Stage 1 Triage...';
+  const startedAt = Date.now();
+  triageTimerText.textContent = '00:00';
+  const timerId = setInterval(() => {
+    triageTimerText.textContent = formatElapsedMmSs(Date.now() - startedAt);
+  }, 1000);
+
+  showActionStatus('');
+  updateWizardSummaries(inv, computeAuditAccounting(inv));
+
   try {
     const result = await runInvestigationTriageAndSynthesis({
       investigation: inv,
       config: cfg,
-      onProgress: (msg) => {
-        showActionStatus(msg, 'neutral');
+      onProgress: (msg, progressPct) => {
+        triageStatusLabel.textContent = msg;
+        if (typeof progressPct === 'number') {
+          triageProgressBar.style.width = `${Math.max(4, Math.min(100, progressPct))}%`;
+        }
       }
     });
+    triageProgressBar.style.width = '100%';
     await persistActiveInvestigation(result.investigation);
     showActionStatus(
-      `Report complete: ${result.accounting.substantiveEvidenceCount} Substantive Evidence, ${result.accounting.automatedNoiseCount + result.accounting.boilerplateNoiseCount} Excluded.`,
+      `Complete: ${result.accounting.substantiveEvidenceCount} Substantive findings, ${result.accounting.automatedNoiseCount + result.accounting.boilerplateNoiseCount} Noise filtered.`,
       'ok'
     );
-    void chrome.runtime.sendMessage({
-      type: 'OPEN_DASHBOARD',
-      investigationId: result.investigation.id
-    });
+    setActiveWizardStep(4);
   } catch (err) {
     showActionStatus(err instanceof Error ? err.message : String(err), 'err');
   } finally {
+    clearInterval(timerId);
+    isTriaging = false;
     runTriageBtn.disabled = false;
+    updateWizardSummaries(activeInvestigation, computeAuditAccounting(activeInvestigation));
   }
 }
 
@@ -467,7 +723,7 @@ async function copyPromptBundleToClipboard(): Promise<void> {
   const bundle = buildPromptHandoffBundle(inv, accounting);
   await navigator.clipboard.writeText(bundle.promptText);
   showActionStatus(
-    `Copied Prompt Handoff bundle (${bundle.stats.candidateCount} threads, ~${bundle.stats.approxTokens} tokens).`,
+    `Copied prompt (${bundle.stats.candidateCount} threads, ~${bundle.stats.approxTokens} tokens). Paste your AI response below.`,
     'ok'
   );
 }
@@ -475,7 +731,7 @@ async function copyPromptBundleToClipboard(): Promise<void> {
 async function handleImportMarkdown(): Promise<void> {
   const md = importMarkdownInput.value.trim();
   if (!md) {
-    showActionStatus('Paste AI Markdown into the importer box first.', 'warn');
+    showActionStatus('Paste the AI Markdown response above before building reports.', 'warn');
     return;
   }
 
@@ -490,11 +746,8 @@ async function handleImportMarkdown(): Promise<void> {
     report
   };
   await persistActiveInvestigation(nextInv);
-  showActionStatus('Imported AI Markdown and rendered Executive Briefing & Technical Dossier.', 'ok');
-  void chrome.runtime.sendMessage({
-    type: 'OPEN_DASHBOARD',
-    investigationId: nextInv.id
-  });
+  showActionStatus('Reports built from pasted AI response.', 'ok');
+  setActiveWizardStep(4);
 }
 
 function attachListeners(): void {
@@ -506,6 +759,24 @@ function attachListeners(): void {
       }
       investigateView.classList.toggle('hidden', mode !== 'investigate');
       currentThreadView.classList.toggle('hidden', mode !== 'current-thread');
+    });
+  }
+
+  for (const step of [1, 2, 3, 4] as WizardStep[]) {
+    wizTriggers[step].addEventListener('click', () => {
+      setActiveWizardStep(step);
+    });
+  }
+
+  for (const navBtn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-goto-step]'))) {
+    navBtn.addEventListener('click', async () => {
+      const target = Number(navBtn.dataset.gotoStep) as WizardStep;
+      if (target >= 1 && target <= 4) {
+        if (activeWizardStep === 1) {
+          await persistAndReturnActive();
+        }
+        setActiveWizardStep(target);
+      }
     });
   }
 
@@ -530,7 +801,9 @@ function attachListeners(): void {
     });
     await persistActiveInvestigation(fresh);
     syncFormFromInvestigation(fresh);
-    showActionStatus('Created new Investigation workspace.', 'ok');
+    showActionStatus('');
+    triageProgressWrap.classList.add('hidden');
+    setActiveWizardStep(1);
   });
 
   investigationSelect.addEventListener('change', async () => {
@@ -540,13 +813,19 @@ function attachListeners(): void {
       activeInvestigation = loaded;
       await setActiveInvestigationId(loaded.id);
       syncFormFromInvestigation(loaded);
+      showActionStatus('');
+      triageProgressWrap.classList.add('hidden');
+      setActiveWizardStep(determineRecommendedWizardStep(loaded));
     }
   });
 
   saveBriefBtn.addEventListener('click', async () => {
     const updated = readBriefIntoActiveInvestigation();
     await persistActiveInvestigation(updated);
-    showActionStatus('Investigation Brief saved.', 'ok');
+    saveBriefBtn.textContent = 'Saved';
+    setTimeout(() => {
+      saveBriefBtn.textContent = 'Save Brief';
+    }, 1200);
   });
 
   for (const input of [
@@ -584,6 +863,10 @@ function attachListeners(): void {
     sweepStatusText.textContent = 'Stopping sweep and saving captured threads...';
   });
 
+  sideJsonFileInput.addEventListener('change', () => {
+    void handleInlineJsonImport(sideJsonFileInput.files);
+  });
+
   copyPromptBtn.addEventListener('click', () => {
     void copyPromptBundleToClipboard();
   });
@@ -597,8 +880,11 @@ function attachListeners(): void {
     triageModelInput,
     synthesisModelInput
   ]) {
-    field.addEventListener('change', () => {
-      void readAndSaveLlmConfig();
+    field.addEventListener('change', async () => {
+      const next = await readAndSaveLlmConfig();
+      if (field === llmModeSelect && next.mode === 'local_cli') {
+        void handleCheckBridge();
+      }
     });
   }
 
@@ -650,7 +936,6 @@ function attachListeners(): void {
       activeInvestigation.report ?? undefined
     );
     downloadTextFile(`${slug}-executive-briefing.html`, html, 'text/html;charset=utf-8');
-    showActionStatus(`Downloaded ${slug}-executive-briefing.html`, 'ok');
   });
 
   sideExportDossierHtmlBtn.addEventListener('click', () => {
@@ -662,7 +947,6 @@ function attachListeners(): void {
       activeInvestigation.report ?? undefined
     );
     downloadTextFile(`${slug}-technical-dossier.html`, html, 'text/html;charset=utf-8');
-    showActionStatus(`Downloaded ${slug}-technical-dossier.html`, 'ok');
   });
 
   sideExportDossierMdBtn.addEventListener('click', () => {
@@ -674,7 +958,6 @@ function attachListeners(): void {
       activeInvestigation.report ?? undefined
     );
     downloadTextFile(`${slug}-technical-dossier.md`, md, 'text/markdown;charset=utf-8');
-    showActionStatus(`Downloaded ${slug}-technical-dossier.md`, 'ok');
   });
 
   sideExportJsonBtn.addEventListener('click', () => {
@@ -684,7 +967,6 @@ function attachListeners(): void {
       JSON.stringify(activeInvestigation, null, 2),
       'application/json;charset=utf-8'
     );
-    showActionStatus(`Downloaded ${slug}-investigation.json`, 'ok');
   });
 
   chrome.runtime.onMessage.addListener((msg: RuntimeEvent) => {
@@ -716,7 +998,7 @@ function attachListeners(): void {
       });
       void persistActiveInvestigation(merged.investigation).then(() => {
         sweepStatusText.textContent = `${msg.stopped ? 'Sweep stopped' : 'Sweep complete'}: merged ${rawThreads.length} raw hits (${merged.accounting.totalUniqueThreads} unique total).`;
-        showActionStatus(sweepStatusText.textContent, 'ok');
+        setActiveWizardStep(3);
       });
       return;
     }
@@ -724,9 +1006,7 @@ function attachListeners(): void {
     if (msg.type === 'SWEEP_ERROR') {
       updateSweepControls(false, false);
       sweepProgressBar.style.width = '0%';
-      const errText = msg.error || 'Sweep failed.';
-      sweepStatusText.textContent = errText;
-      showActionStatus(errText, 'err');
+      sweepStatusText.textContent = msg.error || 'Sweep failed.';
     }
   });
 
@@ -764,6 +1044,7 @@ async function init(): Promise<void> {
 
   renderInvestigationSelector();
   syncFormFromInvestigation(activeInvestigation);
+  setActiveWizardStep(determineRecommendedWizardStep(activeInvestigation), false);
   await refreshOwaStatus();
 }
 
