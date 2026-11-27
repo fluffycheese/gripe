@@ -617,20 +617,22 @@ function pickVerifiedModels(
   }
 
   if (vendor === 'gemini') {
-    const triageModel =
-      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash-lite$/i.test(m)) ??
-      models.find((m) => m.toLowerCase() === 'gemini-flash-lite-latest') ??
-      models.find((m) => /flash-lite/i.test(m)) ??
-      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
-      models.find((m) => /flash/i.test(m)) ??
-      models[0];
-    const synthesisModel =
-      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
-      models.find((m) => m.toLowerCase() === 'gemini-flash-latest') ??
-      models.find((m) => /^gemini-\d+(?:\.\d+)?-pro$/i.test(m)) ??
-      models.find((m) => /flash/i.test(m) && !/lite/i.test(m)) ??
-      models.find((m) => !/lite/i.test(m)) ??
-      models[0];
+    const triageModel = models.includes(defaults.triageModel)
+      ? defaults.triageModel
+      : models.find((m) => /^gemini-\d+(?:\.\d+)?-flash-lite$/i.test(m)) ??
+        models.find((m) => m.toLowerCase() === 'gemini-flash-lite-latest') ??
+        models.find((m) => /flash-lite/i.test(m)) ??
+        models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
+        models.find((m) => /flash/i.test(m)) ??
+        models[0];
+    const synthesisModel = models.includes(defaults.synthesisModel)
+      ? defaults.synthesisModel
+      : models.find((m) => /^gemini-\d+(?:\.\d+)?-flash-lite$/i.test(m)) ??
+        models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
+        models.find((m) => m.toLowerCase() === 'gemini-flash-latest') ??
+        models.find((m) => /^gemini-\d+(?:\.\d+)?-pro$/i.test(m)) ??
+        models.find((m) => /flash/i.test(m)) ??
+        models[0];
     return { triageModel, synthesisModel };
   }
 
