@@ -199,6 +199,58 @@ export interface Investigation {
   report: ReportBundle | null;
 }
 
+export interface ProviderModelPair {
+  triageModel: string;
+  synthesisModel: string;
+  presets: string[];
+}
+
+export const DIRECT_API_VENDOR_MODELS: Record<DirectApiVendor, ProviderModelPair> = {
+  gemini: {
+    triageModel: 'gemini-2.5-flash-lite',
+    synthesisModel: 'gemini-2.5-flash',
+    presets: [
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.5-pro',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite'
+    ]
+  },
+  openrouter: {
+    triageModel: 'google/gemini-2.5-flash-lite',
+    synthesisModel: 'google/gemini-2.5-flash',
+    presets: [
+      'google/gemini-2.5-flash-lite',
+      'google/gemini-2.5-flash',
+      'google/gemini-2.5-pro',
+      'anthropic/claude-3.5-haiku',
+      'anthropic/claude-3.7-sonnet',
+      'openai/gpt-4o-mini'
+    ]
+  },
+  anthropic: {
+    triageModel: 'claude-3-5-haiku-latest',
+    synthesisModel: 'claude-sonnet-4-0',
+    presets: [
+      'claude-3-5-haiku-latest',
+      'claude-sonnet-4-0',
+      'claude-3-7-sonnet-latest',
+      'claude-3-5-sonnet-latest'
+    ]
+  },
+  openai: {
+    triageModel: 'gpt-4o-mini',
+    synthesisModel: 'gpt-4o',
+    presets: ['gpt-4o-mini', 'gpt-4o', 'o3-mini']
+  },
+  ollama: {
+    triageModel: 'llama3.2',
+    synthesisModel: 'qwen2.5:14b',
+    presets: ['llama3.2', 'qwen2.5:14b', 'llama3.1', 'mistral']
+  }
+};
+
 export const DEFAULT_LLM_CONFIG: LlmExecutionConfig = {
   mode: 'local_cli',
   bridgeUrl: 'http://127.0.0.1:43110',
@@ -207,6 +259,112 @@ export const DEFAULT_LLM_CONFIG: LlmExecutionConfig = {
   vendor: 'gemini',
   apiKey: ''
 };
+
+const AGY_ONLY_MODEL_RE = /^gemini-(?:3\.8|4-argon)/i;
+
+/** Returns true when a model slug belongs exclusively to the local agy CLI runner. */
+export function isAgyOnlyModelSlug(slug: string): boolean {
+  const clean = (slug || '').trim();
+  return (
+    clean === 'gemini-3.8-flash-low' ||
+    clean === 'gemini-4-argon-high' ||
+    AGY_ONLY_MODEL_RE.test(clean)
+  );
+}
+
+/** Returns recommended triage/synthesis models and preset options for a mode/vendor pair. */
+export function getRecommendedModelsForConfig(
+  mode: LlmExecutionMode,
+  vendor: DirectApiVendor
+): ProviderModelPair {
+  if (mode === 'direct_api') {
+    return DIRECT_API_VENDOR_MODELS[vendor] ?? DIRECT_API_VENDOR_MODELS.gemini;
+  }
+  return {
+    triageModel: DEFAULT_LLM_CONFIG.triageModel,
+    synthesisModel: DEFAULT_LLM_CONFIG.synthesisModel,
+    presets: [DEFAULT_LLM_CONFIG.triageModel, DEFAULT_LLM_CONFIG.synthesisModel]
+  };
+}
+
+function stripGeminiModelsPrefix(slug: string): string {
+  return slug.replace(/^models\//i, '');
+}
+
+/** Normalizes triage and synthesis model slugs when switching modes or Direct API vendors. */
+export function normalizeLlmConfigModels(
+  config: LlmExecutionConfig,
+  previousMode?: LlmExecutionMode,
+  previousVendor?: DirectApiVendor
+): LlmExecutionConfig {
+  let triageModel = (config.triageModel || '').trim();
+  let synthesisModel = (config.synthesisModel || '').trim();
+
+  if (config.mode === 'direct_api' && config.vendor === 'gemini') {
+    triageModel = stripGeminiModelsPrefix(triageModel);
+    synthesisModel = stripGeminiModelsPrefix(synthesisModel);
+  }
+
+  const prevPair =
+    previousMode || previousVendor
+      ? getRecommendedModelsForConfig(
+          previousMode ?? config.mode,
+          previousVendor ?? config.vendor
+        )
+      : null;
+
+  if (config.mode === 'direct_api') {
+    const target = DIRECT_API_VENDOR_MODELS[config.vendor] ?? DIRECT_API_VENDOR_MODELS.gemini;
+    const switched =
+      (previousMode !== undefined && previousMode !== config.mode) ||
+      (previousVendor !== undefined && previousVendor !== config.vendor);
+
+    if (
+      !triageModel ||
+      isAgyOnlyModelSlug(triageModel) ||
+      (switched && prevPair !== null && triageModel === prevPair.triageModel)
+    ) {
+      triageModel = target.triageModel;
+    }
+
+    if (
+      !synthesisModel ||
+      isAgyOnlyModelSlug(synthesisModel) ||
+      (switched && prevPair !== null && synthesisModel === prevPair.synthesisModel)
+    ) {
+      synthesisModel = target.synthesisModel;
+    }
+  } else if (config.mode === 'local_cli') {
+    const allDirectDefaults = Object.values(DIRECT_API_VENDOR_MODELS);
+    const isDirectDefaultTriage = allDirectDefaults.some((p) => p.triageModel === triageModel);
+    const isDirectDefaultSynth = allDirectDefaults.some(
+      (p) => p.synthesisModel === synthesisModel
+    );
+    const switchedFromDirect = previousMode === 'direct_api' || previousMode === undefined;
+
+    if (
+      !triageModel ||
+      (switchedFromDirect &&
+        (isDirectDefaultTriage || (prevPair !== null && triageModel === prevPair.triageModel)))
+    ) {
+      triageModel = DEFAULT_LLM_CONFIG.triageModel;
+    }
+
+    if (
+      !synthesisModel ||
+      (switchedFromDirect &&
+        (isDirectDefaultSynth || (prevPair !== null && synthesisModel === prevPair.synthesisModel)))
+    ) {
+      synthesisModel = DEFAULT_LLM_CONFIG.synthesisModel;
+    }
+  }
+
+  return {
+    ...config,
+    triageModel,
+    synthesisModel
+  };
+}
 
 export function createEmptyInvestigation(partial?: {
   id?: string;
