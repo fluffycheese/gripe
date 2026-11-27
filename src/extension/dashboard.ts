@@ -27,6 +27,7 @@ import type {
 } from '../domain/types.js';
 import {
   DEFAULT_LLM_CONFIG,
+  DIRECT_API_VENDOR_MODELS,
   createEmptyInvestigation,
   getRecommendedModelsForConfig,
   isAgyOnlyModelSlug,
@@ -985,16 +986,19 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
       const result = await fetchAvailableProviderModels(llmConfig);
       if (result.ok) {
         discoveredModelsByVendor[llmConfig.vendor] = result.models;
+        const vendorPresets = DIRECT_API_VENDOR_MODELS[llmConfig.vendor]?.presets ?? [];
         const nextTriage =
           !llmConfig.triageModel ||
           isAgyOnlyModelSlug(llmConfig.triageModel) ||
-          !result.models.includes(llmConfig.triageModel)
+          !result.models.includes(llmConfig.triageModel) ||
+          vendorPresets.includes(llmConfig.triageModel)
             ? result.triageModel
             : llmConfig.triageModel;
         const nextSynth =
           !llmConfig.synthesisModel ||
           isAgyOnlyModelSlug(llmConfig.synthesisModel) ||
-          !result.models.includes(llmConfig.synthesisModel)
+          !result.models.includes(llmConfig.synthesisModel) ||
+          vendorPresets.includes(llmConfig.synthesisModel)
             ? result.synthesisModel
             : llmConfig.synthesisModel;
         const updated = normalizeLlmConfigModels({
