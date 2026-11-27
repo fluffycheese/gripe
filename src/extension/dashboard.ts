@@ -1,5 +1,6 @@
 import {
   checkLocalBridgeHealth,
+  fetchAvailableProviderModels,
   runInvestigationTriageAndSynthesis
 } from '../domain/llm-providers.js';
 import { generateStandaloneConsoleScript } from '../domain/console-script.js';
@@ -24,7 +25,13 @@ import type {
   LlmExecutionConfig,
   LlmExecutionMode
 } from '../domain/types.js';
-import { DEFAULT_LLM_CONFIG, createEmptyInvestigation } from '../domain/types.js';
+import {
+  DEFAULT_LLM_CONFIG,
+  createEmptyInvestigation,
+  getRecommendedModelsForConfig,
+  isAgyOnlyModelSlug,
+  normalizeLlmConfigModels
+} from '../domain/types.js';
 import {
   deleteInvestigation,
   getActiveInvestigationId,
@@ -95,6 +102,7 @@ const stageRoot = el<HTMLElement>('stage-root');
 let investigations: Investigation[] = [];
 let activeInvestigation: Investigation = createEmptyInvestigation({ title: 'Investigation 1' });
 let llmConfig: LlmExecutionConfig = { ...DEFAULT_LLM_CONFIG };
+const discoveredModelsByVendor: Partial<Record<DirectApiVendor, string[]>> = {};
 let activeTab: DashboardTab = 'executive-briefing';
 
 let attributionQuery = '';
@@ -765,10 +773,12 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   importPanel.appendChild(scriptDrawer);
 
   // 2. LLM Execution Mode Settings
+  llmConfig = normalizeLlmConfigModels({ ...DEFAULT_LLM_CONFIG, ...llmConfig });
   const llmPanel = h('section', 'panel');
   const llmHead = h('div', 'panel-header');
   llmHead.appendChild(h('h2', 'panel-title', '2. AI Analysis & Provider Setup'));
-  llmHead.appendChild(h('span', 'eyebrow', llmConfig.mode));
+  const modeBadge = h('span', 'eyebrow', llmConfig.mode);
+  llmHead.appendChild(modeBadge);
   llmPanel.appendChild(llmHead);
 
   const modeField = h('div', 'field');
@@ -818,10 +828,54 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   keyInput.type = 'password';
   keyInput.placeholder = 'Stored locally in extension storage';
   keyInput.value = llmConfig.apiKey;
+
+  const keyTestRow = h('div', 'row');
+  keyTestRow.style.justifyContent = 'space-between';
+  keyTestRow.style.flexWrap = 'wrap';
+  keyTestRow.style.gap = '8px';
+  const testKeyBtn = h('button', 'btn btn-sm btn-secondary', 'Test Key & Load Models');
+  testKeyBtn.type = 'button';
+  const cachedForVendor = discoveredModelsByVendor[llmConfig.vendor];
+  const keyStatusHint = h(
+    'span',
+    'field-hint',
+    cachedForVendor?.length
+      ? `${cachedForVendor.length} models cached for ${llmConfig.vendor}.`
+      : 'Paste key, then load valid models.'
+  );
+  keyTestRow.appendChild(testKeyBtn);
+  keyTestRow.appendChild(keyStatusHint);
+
+  const modelsDatalist = document.createElement('datalist');
+  modelsDatalist.id = 'dashProviderModelsDatalist';
+
+  const modelsGrid = h('div', 'two-col');
+  const triageField = h('div', 'field');
+  triageField.appendChild(h('label', undefined, 'Stage 1 Triage Model'));
+  const triageInput = h('input', 'mono') as HTMLInputElement;
+  triageInput.type = 'text';
+  triageInput.setAttribute('list', 'dashProviderModelsDatalist');
+  triageInput.value = llmConfig.triageModel;
+  triageField.appendChild(triageInput);
+
+  const synthField = h('div', 'field');
+  synthField.appendChild(h('label', undefined, 'Stage 2 Synthesis Model'));
+  const synthInput = h('input', 'mono') as HTMLInputElement;
+  synthInput.type = 'text';
+  synthInput.setAttribute('list', 'dashProviderModelsDatalist');
+  synthInput.value = llmConfig.synthesisModel;
+  synthField.appendChild(synthInput);
+
+  modelsGrid.appendChild(triageField);
+  modelsGrid.appendChild(synthField);
+
   directWrap.appendChild(vendorLabel);
   directWrap.appendChild(vendorSelect);
   directWrap.appendChild(keyLabel);
   directWrap.appendChild(keyInput);
+  directWrap.appendChild(keyTestRow);
+  directWrap.appendChild(modelsGrid);
+  directWrap.appendChild(modelsDatalist);
   llmPanel.appendChild(directWrap);
 
   const advAiDrawer = h('details', 'panel');
@@ -829,7 +883,7 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   const advAiSummary = h('summary');
   advAiSummary.style.cursor = 'pointer';
   advAiSummary.style.fontWeight = '600';
-  advAiSummary.textContent = '+ Advanced: Model Slugs, Bridge URL & Custom Endpoint';
+  advAiSummary.textContent = '+ Advanced: Bridge URL & Custom Endpoint';
   advAiDrawer.appendChild(advAiSummary);
 
   const advInner = h('div');
@@ -853,29 +907,26 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   endpointInput.value = llmConfig.apiEndpoint || '';
   endpointField.appendChild(endpointInput);
 
-  const modelsGrid = h('div', 'two-col');
-  const triageField = h('div', 'field');
-  triageField.appendChild(h('label', undefined, 'Stage 1 Triage Model'));
-  const triageInput = h('input', 'mono') as HTMLInputElement;
-  triageInput.type = 'text';
-  triageInput.value = llmConfig.triageModel;
-  triageField.appendChild(triageInput);
-
-  const synthField = h('div', 'field');
-  synthField.appendChild(h('label', undefined, 'Stage 2 Synthesis Model'));
-  const synthInput = h('input', 'mono') as HTMLInputElement;
-  synthInput.type = 'text';
-  synthInput.value = llmConfig.synthesisModel;
-  synthField.appendChild(synthInput);
-
-  modelsGrid.appendChild(triageField);
-  modelsGrid.appendChild(synthField);
-
   advInner.appendChild(bridgeUrlField);
   advInner.appendChild(endpointField);
-  advInner.appendChild(modelsGrid);
   advAiDrawer.appendChild(advInner);
   llmPanel.appendChild(advAiDrawer);
+
+  const populateDashboardDatalist = (cfg: LlmExecutionConfig) => {
+    const recommended = getRecommendedModelsForConfig(cfg.mode, cfg.vendor);
+    const discovered = cfg.mode === 'direct_api' ? (discoveredModelsByVendor[cfg.vendor] ?? []) : [];
+    const options = Array.from(new Set([...discovered, ...recommended.presets]));
+
+    modelsDatalist.replaceChildren();
+    for (const modelId of options) {
+      const opt = document.createElement('option');
+      opt.value = modelId;
+      modelsDatalist.appendChild(opt);
+    }
+    triageInput.placeholder = recommended.triageModel;
+    synthInput.placeholder = recommended.synthesisModel;
+  };
+  populateDashboardDatalist(llmConfig);
 
   const syncVisibility = () => {
     bridgeWrap.classList.toggle('hidden', modeSelect.value !== 'local_cli');
@@ -884,16 +935,23 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   syncVisibility();
 
   const persistLlmFromControls = async () => {
-    const next: LlmExecutionConfig = {
+    const prevMode = llmConfig.mode;
+    const prevVendor = llmConfig.vendor;
+    const raw: LlmExecutionConfig = {
       mode: modeSelect.value as LlmExecutionMode,
       bridgeUrl: bridgeInput.value.trim() || DEFAULT_LLM_CONFIG.bridgeUrl,
-      triageModel: triageInput.value.trim() || DEFAULT_LLM_CONFIG.triageModel,
-      synthesisModel: synthInput.value.trim() || DEFAULT_LLM_CONFIG.synthesisModel,
+      triageModel: triageInput.value.trim(),
+      synthesisModel: synthInput.value.trim(),
       vendor: vendorSelect.value as DirectApiVendor,
       apiKey: keyInput.value.trim(),
       ...(endpointInput.value.trim() ? { apiEndpoint: endpointInput.value.trim() } : {})
     };
+    const next = normalizeLlmConfigModels(raw, prevMode, prevVendor);
     llmConfig = next;
+    modeBadge.textContent = next.mode;
+    triageInput.value = next.triageModel;
+    synthInput.value = next.synthesisModel;
+    populateDashboardDatalist(next);
     await saveLlmConfig(next);
     syncVisibility();
   };
@@ -908,9 +966,59 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
     synthInput
   ]) {
     ctrl.addEventListener('change', () => {
-      void persistLlmFromControls();
+      void persistLlmFromControls().then(() => {
+        if (ctrl === vendorSelect) {
+          const cached = discoveredModelsByVendor[llmConfig.vendor];
+          keyStatusHint.textContent = cached?.length
+            ? `${cached.length} models cached for ${llmConfig.vendor}.`
+            : 'Paste key, then load valid models.';
+        }
+      });
     });
   }
+
+  testKeyBtn.addEventListener('click', async () => {
+    await persistLlmFromControls();
+    testKeyBtn.disabled = true;
+    keyStatusHint.textContent = 'Testing key & loading models...';
+    try {
+      const result = await fetchAvailableProviderModels(llmConfig);
+      if (result.ok) {
+        discoveredModelsByVendor[llmConfig.vendor] = result.models;
+        const nextTriage =
+          !llmConfig.triageModel ||
+          isAgyOnlyModelSlug(llmConfig.triageModel) ||
+          !result.models.includes(llmConfig.triageModel)
+            ? result.triageModel
+            : llmConfig.triageModel;
+        const nextSynth =
+          !llmConfig.synthesisModel ||
+          isAgyOnlyModelSlug(llmConfig.synthesisModel) ||
+          !result.models.includes(llmConfig.synthesisModel)
+            ? result.synthesisModel
+            : llmConfig.synthesisModel;
+        const updated = normalizeLlmConfigModels({
+          ...llmConfig,
+          triageModel: nextTriage,
+          synthesisModel: nextSynth
+        });
+        llmConfig = updated;
+        triageInput.value = updated.triageModel;
+        synthInput.value = updated.synthesisModel;
+        populateDashboardDatalist(updated);
+        await saveLlmConfig(updated);
+        keyStatusHint.textContent = `Verified: ${result.models.length} models loaded (${updated.triageModel} / ${updated.synthesisModel})`;
+      } else {
+        populateDashboardDatalist(llmConfig);
+        keyStatusHint.textContent = result.error || 'Could not load models for this provider.';
+      }
+    } catch (err) {
+      populateDashboardDatalist(llmConfig);
+      keyStatusHint.textContent = err instanceof Error ? err.message : String(err);
+    } finally {
+      testKeyBtn.disabled = false;
+    }
+  });
 
   checkBridgeBtn.addEventListener('click', async () => {
     await persistLlmFromControls();
@@ -1065,7 +1173,7 @@ async function reloadFromStorage(targetId?: string): Promise<void> {
 
 async function handleRunTriage(): Promise<void> {
   const storedCfg = await getLlmConfig();
-  llmConfig = { ...DEFAULT_LLM_CONFIG, ...storedCfg };
+  llmConfig = normalizeLlmConfigModels({ ...DEFAULT_LLM_CONFIG, ...storedCfg });
 
   if (llmConfig.mode === 'prompt_handoff') {
     const accounting = computeAuditAccounting(activeInvestigation);
@@ -1096,7 +1204,11 @@ async function handleRunTriage(): Promise<void> {
       investigation: activeInvestigation,
       config: llmConfig,
       onProgress: (msg, progressPct) =>
-        setStatus(typeof progressPct === 'number' ? `${msg} (${progressPct}%)` : msg, 'neutral')
+        setStatus(typeof progressPct === 'number' ? `${msg} (${progressPct}%)` : msg, 'neutral'),
+      onBatchComplete: async (partialInv) => {
+        await persistActiveInvestigation(partialInv);
+        renderHeaderAndKpis(partialInv, computeAuditAccounting(partialInv));
+      }
     });
     await persistActiveInvestigation(result.investigation);
     renderAll();

@@ -1,6 +1,7 @@
 import { parseParticipantsInput } from '../domain/attribution.js';
 import {
   checkLocalBridgeHealth,
+  fetchAvailableProviderModels,
   runInvestigationTriageAndSynthesis
 } from '../domain/llm-providers.js';
 import {
@@ -24,7 +25,14 @@ import type {
   Participant,
   RawSweepThreadInput
 } from '../domain/types.js';
-import { DEFAULT_LLM_CONFIG, createEmptyInvestigation } from '../domain/types.js';
+import {
+  DEFAULT_LLM_CONFIG,
+  DIRECT_API_VENDOR_MODELS,
+  createEmptyInvestigation,
+  getRecommendedModelsForConfig,
+  isAgyOnlyModelSlug,
+  normalizeLlmConfigModels
+} from '../domain/types.js';
 import {
   getActiveInvestigationId,
   getInvestigation,
@@ -152,9 +160,12 @@ const bridgeStatusText = el<HTMLSpanElement>('bridgeStatusText');
 const directApiFields = el<HTMLDivElement>('directApiFields');
 const vendorSelect = el<HTMLSelectElement>('vendorSelect');
 const apiKeyInput = el<HTMLInputElement>('apiKeyInput');
+const testApiKeyBtn = el<HTMLButtonElement>('testApiKeyBtn');
+const apiKeyStatusText = el<HTMLSpanElement>('apiKeyStatusText');
 const apiEndpointInput = el<HTMLInputElement>('apiEndpointInput');
 const triageModelInput = el<HTMLInputElement>('triageModelInput');
 const synthesisModelInput = el<HTMLInputElement>('synthesisModelInput');
+const providerModelsDatalist = el<HTMLDataListElement>('providerModelsDatalist');
 const automatedRunBox = el<HTMLDivElement>('automatedRunBox');
 const promptHandoffBox = el<HTMLDivElement>('promptHandoffBox');
 
@@ -182,6 +193,7 @@ let activeInvestigation: Investigation = createEmptyInvestigation({
   title: 'New Investigation'
 });
 let llmConfig: LlmExecutionConfig = { ...DEFAULT_LLM_CONFIG };
+const discoveredModelsByVendor: Partial<Record<DirectApiVendor, string[]>> = {};
 let isSweeping = false;
 let isPaused = false;
 let isTriaging = false;
@@ -446,8 +458,28 @@ async function persistActiveInvestigation(inv: Investigation): Promise<void> {
     .catch(() => {});
 }
 
+function populateModelDatalist(cfg: LlmExecutionConfig): void {
+  const recommended = getRecommendedModelsForConfig(cfg.mode, cfg.vendor);
+  const discovered = cfg.mode === 'direct_api' ? (discoveredModelsByVendor[cfg.vendor] ?? []) : [];
+  const options = Array.from(new Set([...discovered, ...recommended.presets]));
+
+  providerModelsDatalist.replaceChildren();
+  for (const modelId of options) {
+    const opt = document.createElement('option');
+    opt.value = modelId;
+    providerModelsDatalist.appendChild(opt);
+  }
+
+  const vendorDefaults =
+    cfg.mode === 'direct_api'
+      ? (DIRECT_API_VENDOR_MODELS[cfg.vendor] ?? DIRECT_API_VENDOR_MODELS.gemini)
+      : recommended;
+  triageModelInput.placeholder = vendorDefaults.triageModel;
+  synthesisModelInput.placeholder = vendorDefaults.synthesisModel;
+}
+
 function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
-  llmConfig = { ...DEFAULT_LLM_CONFIG, ...cfg };
+  llmConfig = normalizeLlmConfigModels({ ...DEFAULT_LLM_CONFIG, ...cfg });
   llmModeSelect.value = llmConfig.mode;
   llmModeBadge.textContent = llmConfig.mode;
   bridgeUrlInput.value = llmConfig.bridgeUrl;
@@ -462,19 +494,21 @@ function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
   automatedRunBox.classList.toggle('hidden', llmConfig.mode === 'prompt_handoff');
   promptHandoffBox.classList.toggle('hidden', llmConfig.mode !== 'prompt_handoff');
 
+  populateModelDatalist(llmConfig);
   updateWizardSummaries(activeInvestigation, computeAuditAccounting(activeInvestigation));
 }
 
 async function readAndSaveLlmConfig(): Promise<LlmExecutionConfig> {
-  const next: LlmExecutionConfig = {
+  const raw: LlmExecutionConfig = {
     mode: llmModeSelect.value as LlmExecutionMode,
     bridgeUrl: bridgeUrlInput.value.trim() || DEFAULT_LLM_CONFIG.bridgeUrl,
-    triageModel: triageModelInput.value.trim() || DEFAULT_LLM_CONFIG.triageModel,
-    synthesisModel: synthesisModelInput.value.trim() || DEFAULT_LLM_CONFIG.synthesisModel,
+    triageModel: triageModelInput.value.trim(),
+    synthesisModel: synthesisModelInput.value.trim(),
     vendor: vendorSelect.value as DirectApiVendor,
     apiKey: apiKeyInput.value.trim(),
     ...(apiEndpointInput.value.trim() ? { apiEndpoint: apiEndpointInput.value.trim() } : {})
   };
+  const next = normalizeLlmConfigModels(raw, llmConfig.mode, llmConfig.vendor);
   await saveLlmConfig(next);
   syncLlmConfigToForm(next);
   return next;
@@ -532,6 +566,47 @@ async function handleCheckBridge(): Promise<void> {
     bridgeStatusText.textContent = `Bridge online (${health.runner || 'agy'} · ${health.platform || 'local'})`;
   } else {
     bridgeStatusText.textContent = `Bridge offline: run npm run bridge`;
+  }
+}
+
+async function handleTestApiKey(): Promise<void> {
+  const cfg = await readAndSaveLlmConfig();
+  testApiKeyBtn.disabled = true;
+  apiKeyStatusText.textContent = 'Testing key & loading models...';
+
+  try {
+    const result = await fetchAvailableProviderModels(cfg);
+    if (result.ok) {
+      discoveredModelsByVendor[cfg.vendor] = result.models;
+      const nextTriage =
+        !cfg.triageModel ||
+        isAgyOnlyModelSlug(cfg.triageModel) ||
+        !result.models.includes(cfg.triageModel)
+          ? result.triageModel
+          : cfg.triageModel;
+      const nextSynth =
+        !cfg.synthesisModel ||
+        isAgyOnlyModelSlug(cfg.synthesisModel) ||
+        !result.models.includes(cfg.synthesisModel)
+          ? result.synthesisModel
+          : cfg.synthesisModel;
+      const updated = normalizeLlmConfigModels({
+        ...cfg,
+        triageModel: nextTriage,
+        synthesisModel: nextSynth
+      });
+      await saveLlmConfig(updated);
+      syncLlmConfigToForm(updated);
+      apiKeyStatusText.textContent = `Verified: ${result.models.length} models loaded (${updated.triageModel} / ${updated.synthesisModel})`;
+    } else {
+      populateModelDatalist(cfg);
+      apiKeyStatusText.textContent = result.error || 'Could not load models for this provider.';
+    }
+  } catch (err) {
+    populateModelDatalist(cfg);
+    apiKeyStatusText.textContent = err instanceof Error ? err.message : String(err);
+  } finally {
+    testApiKeyBtn.disabled = false;
   }
 }
 
@@ -692,6 +767,9 @@ async function handleRunTriage(): Promise<void> {
         if (typeof progressPct === 'number') {
           triageProgressBar.style.width = `${Math.max(4, Math.min(100, progressPct))}%`;
         }
+      },
+      onBatchComplete: async (partialInv) => {
+        await persistActiveInvestigation(partialInv);
       }
     });
     triageProgressBar.style.width = '100%';
@@ -885,8 +963,18 @@ function attachListeners(): void {
       if (field === llmModeSelect && next.mode === 'local_cli') {
         void handleCheckBridge();
       }
+      if (field === vendorSelect) {
+        const cached = discoveredModelsByVendor[next.vendor];
+        apiKeyStatusText.textContent = cached?.length
+          ? `${cached.length} models cached for ${next.vendor}.`
+          : 'Paste key, then load valid models.';
+      }
     });
   }
+
+  testApiKeyBtn.addEventListener('click', () => {
+    void handleTestApiKey();
+  });
 
   checkBridgeBtn.addEventListener('click', () => {
     void handleCheckBridge();
