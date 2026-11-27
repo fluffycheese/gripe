@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseParticipantsInput } from '../attribution.js';
 import {
+  buildGeminiFallbackChain,
   checkLocalBridgeHealth,
+  clearGeminiFallbackCache,
   executeLlmPrompt,
+  extractSuggestedGeminiModelFromError,
   fetchAvailableProviderModels,
   runInvestigationTriageAndSynthesis,
   toGeminiResponseSchema
@@ -598,6 +601,133 @@ describe('llm-providers 3 execution modes', () => {
     });
     expect(missingKeyResult.ok).toBe(false);
     expect(missingKeyResult.models).toEqual(DIRECT_API_VENDOR_MODELS.gemini.presets);
+  });
+
+  it('prefers gemini-3.5-* models and filters image/robotics variants in fetchAvailableProviderModels', async () => {
+    const listFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-pro', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-image-preview', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-robotics-er-1.5', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-image-generation', supportedGenerationMethods: ['generateContent'] }
+          ]
+        }),
+        { status: 200 }
+      )
+    ) as unknown as typeof fetch;
+
+    const result = await fetchAvailableProviderModels(
+      {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-35-key'
+      },
+      listFetch
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.models).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3.5-pro',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      'gemini-2.0-flash'
+    ]);
+    expect(result.triageModel).toBe('gemini-3.5-flash-lite');
+    expect(result.synthesisModel).toBe('gemini-3.5-flash');
+  });
+
+  it('extracts suggested Gemini replacement model and builds deduplicated fallback chain', () => {
+    const errorMsg =
+      'This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite';
+    expect(extractSuggestedGeminiModelFromError(errorMsg, 'gemini-2.5-flash-lite')).toBe(
+      'gemini-3.5-flash-lite'
+    );
+    expect(extractSuggestedGeminiModelFromError('No models mentioned here', 'gemini-2.5-flash')).toBeNull();
+
+    const chain = buildGeminiFallbackChain('gemini-2.5-flash-lite', true, 'gemini-3.5-flash-lite');
+    expect(chain[0]).toBe('gemini-3.5-flash-lite');
+    expect(chain).not.toContain('gemini-2.5-flash-lite');
+    expect(new Set(chain).size).toBe(chain.length);
+  });
+
+  it('falls back to suggested Gemini model on HTTP 404 and caches fallback per API key and model', async () => {
+    clearGeminiFallbackCache();
+    const calledUrls: string[] = [];
+    const fallbackFetch = vi.fn(async (url: RequestInfo | URL) => {
+      const urlStr = String(url);
+      calledUrls.push(urlStr);
+      if (urlStr.includes('/models/gemini-2.5-flash-lite:generateContent')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 404,
+              message:
+                'This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite'
+            }
+          }),
+          { status: 404 }
+        );
+      }
+      if (urlStr.includes('/models/gemini-3.5-flash-lite:generateContent')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Unexpected model', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const firstOut = await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-fallback-key'
+      },
+      prompt: 'triage batch 1',
+      model: 'gemini-2.5-flash-lite',
+      jsonSchema: TRIAGE_JSON_SCHEMA,
+      fetchImpl: fallbackFetch
+    });
+
+    expect(firstOut).toBe('{"verdicts":[]}');
+    expect(calledUrls).toHaveLength(2);
+    expect(calledUrls[0]).toContain('/models/gemini-2.5-flash-lite:generateContent');
+    expect(calledUrls[1]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+
+    const secondOut = await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-fallback-key'
+      },
+      prompt: 'triage batch 2',
+      model: 'gemini-2.5-flash-lite',
+      jsonSchema: TRIAGE_JSON_SCHEMA,
+      fetchImpl: fallbackFetch
+    });
+
+    expect(secondOut).toBe('{"verdicts":[]}');
+    expect(calledUrls).toHaveLength(3);
+    expect(calledUrls[2]).toContain('/models/gemini-3.5-flash-lite:generateContent');
   });
 
   it('retries on HTTP 429 rate-limit responses and succeeds', async () => {
