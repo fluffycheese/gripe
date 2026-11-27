@@ -578,16 +578,19 @@ async function handleTestApiKey(): Promise<void> {
     const result = await fetchAvailableProviderModels(cfg);
     if (result.ok) {
       discoveredModelsByVendor[cfg.vendor] = result.models;
+      const vendorPresets = DIRECT_API_VENDOR_MODELS[cfg.vendor]?.presets ?? [];
       const nextTriage =
         !cfg.triageModel ||
         isAgyOnlyModelSlug(cfg.triageModel) ||
-        !result.models.includes(cfg.triageModel)
+        !result.models.includes(cfg.triageModel) ||
+        vendorPresets.includes(cfg.triageModel)
           ? result.triageModel
           : cfg.triageModel;
       const nextSynth =
         !cfg.synthesisModel ||
         isAgyOnlyModelSlug(cfg.synthesisModel) ||
-        !result.models.includes(cfg.synthesisModel)
+        !result.models.includes(cfg.synthesisModel) ||
+        vendorPresets.includes(cfg.synthesisModel)
           ? result.synthesisModel
           : cfg.synthesisModel;
       const updated = normalizeLlmConfigModels({
