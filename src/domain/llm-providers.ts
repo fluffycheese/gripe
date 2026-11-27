@@ -148,13 +148,135 @@ export async function checkLocalBridgeHealth(
   }
 }
 
-async function readErrorBody(res: Response): Promise<string> {
+async function readErrorBody(res: Response, maxLen = 400): Promise<string> {
   try {
     const text = await res.text();
-    return text.slice(0, 400);
+    return text.slice(0, maxLen);
   } catch {
     return '';
   }
+}
+
+const geminiFallbackCache = new Map<string, string>();
+
+export function clearGeminiFallbackCache(): void {
+  geminiFallbackCache.clear();
+}
+
+/** Extracts a suggested Gemini replacement model slug from a Google API 404 error body. */
+export function extractSuggestedGeminiModelFromError(
+  errorBody: string,
+  failedModel: string
+): string | null {
+  if (!errorBody) return null;
+  const failedSlug = failedModel.replace(/^models\//i, '').trim().toLowerCase();
+  const primaryMatches = errorBody.matchAll(/(?:use|to)\s+models\/([a-z0-9._-]+)/gi);
+  for (const match of primaryMatches) {
+    const candidate = (match[1] || '').replace(/\.+$/, '').trim();
+    if (candidate && candidate.toLowerCase() !== failedSlug) {
+      return candidate;
+    }
+  }
+  const fallbackMatches = errorBody.matchAll(/models\/([a-z0-9._-]+)/gi);
+  for (const match of fallbackMatches) {
+    const candidate = (match[1] || '').replace(/\.+$/, '').trim();
+    if (candidate && candidate.toLowerCase() !== failedSlug) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Builds a deduplicated Gemini fallback model chain excluding the failed primary model. */
+export function buildGeminiFallbackChain(
+  primaryModel: string,
+  hasJsonSchema: boolean,
+  suggestedModel?: string | null
+): string[] {
+  const normalizedPrimary = primaryModel.replace(/^models\//i, '').trim();
+  const defaults = hasJsonSchema
+    ? [
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-flash-lite-latest',
+        'gemini-flash-latest',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash'
+      ]
+    : [
+        'gemini-3.5-flash',
+        'gemini-3.5-pro',
+        'gemini-flash-latest',
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash',
+        'gemini-2.5-pro',
+        'gemini-2.0-flash'
+      ];
+
+  const rawCandidates = [
+    ...(suggestedModel ? [suggestedModel.replace(/^models\//i, '').trim()] : []),
+    ...defaults
+  ];
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of rawCandidates) {
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (key === normalizedPrimary.toLowerCase() || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+async function callGeminiGenerateContent(params: {
+  base: string;
+  apiKey: string;
+  targetModel: string;
+  body: Record<string, unknown>;
+  fetchImpl: typeof fetch;
+  maxRetries: number;
+  retryBaseDelayMs: number;
+}): Promise<
+  | { ok: true; text: string }
+  | { ok: false; status: number; statusText: string; detail: string }
+> {
+  const { base, apiKey, targetModel, body, fetchImpl, maxRetries, retryBaseDelayMs } = params;
+  const url = `${base}/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetchWithRetry(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(body)
+    },
+    maxRetries,
+    retryBaseDelayMs
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      statusText: res.statusText,
+      detail: await readErrorBody(res, 1000)
+    };
+  }
+  const data = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text =
+    data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || '')
+      .join('')
+      .trim() || '';
+  if (!text) throw new Error('Gemini API returned no candidate text.');
+  return { ok: true, text };
 }
 
 function buildChatMessages(prompt: string, systemInstruction?: string) {
@@ -241,7 +363,6 @@ export async function executeLlmPrompt(params: {
       config.apiEndpoint,
       'https://generativelanguage.googleapis.com/v1beta'
     );
-    const url = `${base}/models/${encodeURIComponent(effectiveModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const body: Record<string, unknown> = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }]
     };
@@ -256,40 +377,64 @@ export async function executeLlmPrompt(params: {
       };
     }
 
-    const res = await fetchWithRetry(
+    const cacheKey = `${apiKey}::${effectiveModel}`;
+    const initialModel = geminiFallbackCache.get(cacheKey) ?? effectiveModel;
+    const firstAttempt = await callGeminiGenerateContent({
+      base,
+      apiKey,
+      targetModel: initialModel,
+      body,
       fetchImpl,
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify(body)
-      },
       maxRetries,
       retryBaseDelayMs
-    );
-    if (!res.ok) {
-      const detail = await readErrorBody(res);
-      const hint =
-        res.status === 404
-          ? ` Model "${effectiveModel}" was not found. Click "Test Key & Load Models" or select gemini-2.5-flash-lite / gemini-2.5-flash.`
-          : '';
+    });
+
+    if (firstAttempt.ok) {
+      return firstAttempt.text;
+    }
+
+    if (firstAttempt.status !== 404) {
       throw new Error(
-        `Gemini API error (HTTP ${res.status}): ${detail || res.statusText}${hint}`
+        `Gemini API error (HTTP ${firstAttempt.status}): ${firstAttempt.detail.slice(0, 400) || firstAttempt.statusText}`
       );
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text =
-      data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('')
-        .trim() || '';
-    if (!text) throw new Error('Gemini API returned no candidate text.');
-    return text;
+
+    if (initialModel !== effectiveModel) {
+      geminiFallbackCache.delete(cacheKey);
+    }
+
+    const suggested = extractSuggestedGeminiModelFromError(firstAttempt.detail, initialModel);
+    const fallbackCandidates = buildGeminiFallbackChain(
+      initialModel,
+      Boolean(jsonSchema),
+      suggested
+    ).slice(0, 3);
+
+    for (const candidateModel of fallbackCandidates) {
+      const fallbackAttempt = await callGeminiGenerateContent({
+        base,
+        apiKey,
+        targetModel: candidateModel,
+        body,
+        fetchImpl,
+        maxRetries,
+        retryBaseDelayMs
+      });
+      if (fallbackAttempt.ok) {
+        geminiFallbackCache.set(cacheKey, candidateModel);
+        return fallbackAttempt.text;
+      }
+      if (fallbackAttempt.status !== 404) {
+        throw new Error(
+          `Gemini API error (HTTP ${fallbackAttempt.status}): ${fallbackAttempt.detail.slice(0, 400) || fallbackAttempt.statusText}`
+        );
+      }
+    }
+
+    const hint = ` Model "${effectiveModel}" was not found. Click "Test Key & Load Models" or select gemini-3.5-flash-lite / gemini-2.5-flash-lite / gemini-2.5-flash.`;
+    throw new Error(
+      `Gemini API error (HTTP ${firstAttempt.status}): ${firstAttempt.detail.slice(0, 400) || firstAttempt.statusText}${hint}`
+    );
   }
 
   if (vendor === 'openrouter' || vendor === 'openai') {
@@ -413,18 +558,50 @@ export async function executeLlmPrompt(params: {
   return text;
 }
 
-const GEMINI_EXCLUDED_MODEL_RE = /embedding|imagen|veo|aqa|tts/i;
+const GEMINI_EXCLUDED_MODEL_RE =
+  /embedding|imagen|veo|aqa|tts|image-generation|robotics|-image(?:-|$)/i;
 
-function getGeminiSortRank(id: string): number {
+function getGeminiVariantRank(suffix: string): number {
+  const lower = suffix.toLowerCase();
+  if (lower === 'flash-lite') return 0;
+  if (lower === 'flash') return 1;
+  if (lower === 'pro') return 2;
+  if (lower.startsWith('flash-lite')) return 3;
+  if (lower.startsWith('flash')) return 4;
+  if (lower.startsWith('pro')) return 5;
+  return 6;
+}
+
+function parseGeminiSortMeta(id: string): { version: number; rank: number } {
   const lower = id.toLowerCase();
-  if (lower === 'gemini-2.5-flash-lite') return 0;
-  if (lower === 'gemini-2.5-flash') return 1;
-  if (lower === 'gemini-2.5-pro') return 2;
-  if (lower.startsWith('gemini-2.5-')) return 3;
-  if (lower === 'gemini-2.0-flash-lite') return 4;
-  if (lower === 'gemini-2.0-flash') return 5;
-  if (lower.startsWith('gemini-2.0-')) return 6;
-  return 10;
+  const versioned = /^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(lower);
+  if (versioned) {
+    const version = Number(versioned[1]);
+    const suffix = versioned[2] ?? '';
+    return { version, rank: getGeminiVariantRank(suffix) };
+  }
+  const latestAlias = /^gemini-(.+)-latest$/i.exec(lower);
+  if (latestAlias) {
+    return { version: 2.1, rank: getGeminiVariantRank(latestAlias[1]) };
+  }
+  const legacyGemini = /^gemini-(.+)$/i.exec(lower);
+  if (legacyGemini) {
+    return { version: -1, rank: getGeminiVariantRank(legacyGemini[1]) };
+  }
+  return { version: -2, rank: 6 };
+}
+
+/** Sorts Gemini model IDs descending by numeric version and ascending by variant tier. */
+export function compareGeminiModels(a: string, b: string): number {
+  const ma = parseGeminiSortMeta(a);
+  const mb = parseGeminiSortMeta(b);
+  if (ma.version !== mb.version) {
+    return mb.version - ma.version;
+  }
+  if (ma.rank !== mb.rank) {
+    return ma.rank - mb.rank;
+  }
+  return a.localeCompare(b);
 }
 
 function pickVerifiedModels(
@@ -440,21 +617,18 @@ function pickVerifiedModels(
   }
 
   if (vendor === 'gemini') {
-    const triageOrder = [
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash-lite',
-      'gemini-2.5-flash',
-      'gemini-2.0-flash'
-    ];
-    const synthOrder = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
     const triageModel =
-      triageOrder.find((m) => models.includes(m)) ??
+      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash-lite$/i.test(m)) ??
+      models.find((m) => m.toLowerCase() === 'gemini-flash-lite-latest') ??
       models.find((m) => /flash-lite/i.test(m)) ??
+      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
       models.find((m) => /flash/i.test(m)) ??
       models[0];
     const synthesisModel =
-      synthOrder.find((m) => models.includes(m)) ??
-      models.find((m) => /2\.5-(?:flash|pro)$/i.test(m)) ??
+      models.find((m) => /^gemini-\d+(?:\.\d+)?-flash$/i.test(m)) ??
+      models.find((m) => m.toLowerCase() === 'gemini-flash-latest') ??
+      models.find((m) => /^gemini-\d+(?:\.\d+)?-pro$/i.test(m)) ??
+      models.find((m) => /flash/i.test(m) && !/lite/i.test(m)) ??
       models.find((m) => !/lite/i.test(m)) ??
       models[0];
     return { triageModel, synthesisModel };
@@ -574,10 +748,7 @@ export async function fetchAvailableProviderModels(
           return true;
         });
 
-      models = filtered.sort((a, b) => {
-        const diff = getGeminiSortRank(a) - getGeminiSortRank(b);
-        return diff !== 0 ? diff : a.localeCompare(b);
-      });
+      models = filtered.sort(compareGeminiModels);
     } else if (vendor === 'ollama') {
       const rawModels = Array.isArray(payload.models)
         ? (payload.models as Array<{ name?: string }>)
