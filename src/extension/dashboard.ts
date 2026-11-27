@@ -27,7 +27,6 @@ import type {
 } from '../domain/types.js';
 import {
   DEFAULT_LLM_CONFIG,
-  DIRECT_API_VENDOR_MODELS,
   createEmptyInvestigation,
   getRecommendedModelsForConfig,
   isAgyOnlyModelSlug,
@@ -847,24 +846,15 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   keyTestRow.appendChild(testKeyBtn);
   keyTestRow.appendChild(keyStatusHint);
 
-  const modelsDatalist = document.createElement('datalist');
-  modelsDatalist.id = 'dashProviderModelsDatalist';
-
   const modelsGrid = h('div', 'two-col');
   const triageField = h('div', 'field');
   triageField.appendChild(h('label', undefined, 'Stage 1 Triage Model'));
-  const triageInput = h('input', 'mono') as HTMLInputElement;
-  triageInput.type = 'text';
-  triageInput.setAttribute('list', 'dashProviderModelsDatalist');
-  triageInput.value = llmConfig.triageModel;
+  const triageInput = h('select', 'mono') as HTMLSelectElement;
   triageField.appendChild(triageInput);
 
   const synthField = h('div', 'field');
   synthField.appendChild(h('label', undefined, 'Stage 2 Synthesis Model'));
-  const synthInput = h('input', 'mono') as HTMLInputElement;
-  synthInput.type = 'text';
-  synthInput.setAttribute('list', 'dashProviderModelsDatalist');
-  synthInput.value = llmConfig.synthesisModel;
+  const synthInput = h('select', 'mono') as HTMLSelectElement;
   synthField.appendChild(synthInput);
 
   modelsGrid.appendChild(triageField);
@@ -876,7 +866,6 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   directWrap.appendChild(keyInput);
   directWrap.appendChild(keyTestRow);
   directWrap.appendChild(modelsGrid);
-  directWrap.appendChild(modelsDatalist);
   llmPanel.appendChild(directWrap);
 
   const advAiDrawer = h('details', 'panel');
@@ -913,21 +902,38 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   advAiDrawer.appendChild(advInner);
   llmPanel.appendChild(advAiDrawer);
 
-  const populateDashboardDatalist = (cfg: LlmExecutionConfig) => {
-    const recommended = getRecommendedModelsForConfig(cfg.mode, cfg.vendor);
-    const discovered = cfg.mode === 'direct_api' ? (discoveredModelsByVendor[cfg.vendor] ?? []) : [];
-    const options = Array.from(new Set([...discovered, ...recommended.presets]));
+  const populateDashboardModelSelects = (cfg: LlmExecutionConfig) => {
+    const discovered = cfg.mode === 'direct_api' ? discoveredModelsByVendor[cfg.vendor] : undefined;
+    const baseOptions =
+      discovered && discovered.length > 0
+        ? discovered
+        : getRecommendedModelsForConfig(cfg.mode, cfg.vendor).presets;
 
-    modelsDatalist.replaceChildren();
-    for (const modelId of options) {
-      const opt = document.createElement('option');
-      opt.value = modelId;
-      modelsDatalist.appendChild(opt);
+    const pairs: [HTMLSelectElement, string][] = [
+      [triageInput, cfg.triageModel],
+      [synthInput, cfg.synthesisModel]
+    ];
+    for (const [selectEl, currentModel] of pairs) {
+      const options = Array.from(new Set(baseOptions));
+      if (
+        currentModel &&
+        (cfg.mode !== 'direct_api' || !isAgyOnlyModelSlug(currentModel)) &&
+        !options.includes(currentModel)
+      ) {
+        options.unshift(currentModel);
+      }
+
+      selectEl.replaceChildren();
+      for (const modelId of options) {
+        const opt = document.createElement('option');
+        opt.value = modelId;
+        opt.textContent = modelId;
+        selectEl.appendChild(opt);
+      }
+      selectEl.value = currentModel;
     }
-    triageInput.placeholder = recommended.triageModel;
-    synthInput.placeholder = recommended.synthesisModel;
   };
-  populateDashboardDatalist(llmConfig);
+  populateDashboardModelSelects(llmConfig);
 
   const syncVisibility = () => {
     bridgeWrap.classList.toggle('hidden', modeSelect.value !== 'local_cli');
@@ -950,9 +956,7 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
     const next = normalizeLlmConfigModels(raw, prevMode, prevVendor);
     llmConfig = next;
     modeBadge.textContent = next.mode;
-    triageInput.value = next.triageModel;
-    synthInput.value = next.synthesisModel;
-    populateDashboardDatalist(next);
+    populateDashboardModelSelects(next);
     await saveLlmConfig(next);
     syncVisibility();
   };
@@ -986,38 +990,33 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
       const result = await fetchAvailableProviderModels(llmConfig);
       if (result.ok) {
         discoveredModelsByVendor[llmConfig.vendor] = result.models;
-        const vendorPresets = DIRECT_API_VENDOR_MODELS[llmConfig.vendor]?.presets ?? [];
         const nextTriage =
-          !llmConfig.triageModel ||
-          isAgyOnlyModelSlug(llmConfig.triageModel) ||
-          !result.models.includes(llmConfig.triageModel) ||
-          vendorPresets.includes(llmConfig.triageModel)
-            ? result.triageModel
-            : llmConfig.triageModel;
+          Boolean(llmConfig.triageModel) &&
+          !isAgyOnlyModelSlug(llmConfig.triageModel) &&
+          result.models.includes(llmConfig.triageModel)
+            ? llmConfig.triageModel
+            : result.triageModel;
         const nextSynth =
-          !llmConfig.synthesisModel ||
-          isAgyOnlyModelSlug(llmConfig.synthesisModel) ||
-          !result.models.includes(llmConfig.synthesisModel) ||
-          vendorPresets.includes(llmConfig.synthesisModel)
-            ? result.synthesisModel
-            : llmConfig.synthesisModel;
+          Boolean(llmConfig.synthesisModel) &&
+          !isAgyOnlyModelSlug(llmConfig.synthesisModel) &&
+          result.models.includes(llmConfig.synthesisModel)
+            ? llmConfig.synthesisModel
+            : result.synthesisModel;
         const updated = normalizeLlmConfigModels({
           ...llmConfig,
           triageModel: nextTriage,
           synthesisModel: nextSynth
         });
         llmConfig = updated;
-        triageInput.value = updated.triageModel;
-        synthInput.value = updated.synthesisModel;
-        populateDashboardDatalist(updated);
+        populateDashboardModelSelects(updated);
         await saveLlmConfig(updated);
         keyStatusHint.textContent = `Verified: ${result.models.length} models loaded (${updated.triageModel} / ${updated.synthesisModel})`;
       } else {
-        populateDashboardDatalist(llmConfig);
+        populateDashboardModelSelects(llmConfig);
         keyStatusHint.textContent = result.error || 'Could not load models for this provider.';
       }
     } catch (err) {
-      populateDashboardDatalist(llmConfig);
+      populateDashboardModelSelects(llmConfig);
       keyStatusHint.textContent = err instanceof Error ? err.message : String(err);
     } finally {
       testKeyBtn.disabled = false;
