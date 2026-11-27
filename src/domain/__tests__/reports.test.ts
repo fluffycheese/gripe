@@ -491,7 +491,7 @@ describe('llm-providers 3 execution modes', () => {
     });
 
     expect(seenUrls[0]).toContain('/models/gemini-2.5-flash-lite:generateContent');
-    expect(seenUrls[1]).toContain('/models/gemini-2.5-flash:generateContent');
+    expect(seenUrls[1]).toContain('/models/gemini-2.5-flash-lite:generateContent');
     expect(seenHeaders[0]['x-goog-api-key']).toBe('gem-key');
   });
 
@@ -591,7 +591,7 @@ describe('llm-providers 3 execution modes', () => {
       'gemini-1.5-pro'
     ]);
     expect(result.triageModel).toBe('gemini-2.5-flash-lite');
-    expect(result.synthesisModel).toBe('gemini-2.5-flash');
+    expect(result.synthesisModel).toBe('gemini-2.5-flash-lite');
 
     const missingKeyResult = await fetchAvailableProviderModels({
       ...DEFAULT_LLM_CONFIG,
@@ -603,7 +603,7 @@ describe('llm-providers 3 execution modes', () => {
     expect(missingKeyResult.models).toEqual(DIRECT_API_VENDOR_MODELS.gemini.presets);
   });
 
-  it('prefers gemini-3.5-* models and filters image/robotics variants in fetchAvailableProviderModels', async () => {
+  it('sorts gemini-3.5-* ahead of 2.5-* while defaulting to gemini-2.5-flash-lite when present, and falls back when absent', async () => {
     const listFetch = vi.fn(async () =>
       new Response(
         JSON.stringify({
@@ -647,8 +647,40 @@ describe('llm-providers 3 execution modes', () => {
       'gemini-flash-latest',
       'gemini-2.0-flash'
     ]);
-    expect(result.triageModel).toBe('gemini-3.5-flash-lite');
-    expect(result.synthesisModel).toBe('gemini-3.5-flash');
+    expect(result.triageModel).toBe('gemini-2.5-flash-lite');
+    expect(result.synthesisModel).toBe('gemini-2.5-flash-lite');
+
+    const without25LiteFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-3.5-pro', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] }
+          ]
+        }),
+        { status: 200 }
+      )
+    ) as unknown as typeof fetch;
+
+    const fallbackResult = await fetchAvailableProviderModels(
+      {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-35-only-key'
+      },
+      without25LiteFetch
+    );
+
+    expect(fallbackResult.ok).toBe(true);
+    expect(fallbackResult.models).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3.5-pro'
+    ]);
+    expect(fallbackResult.triageModel).toBe('gemini-3.5-flash-lite');
+    expect(fallbackResult.synthesisModel).toBe('gemini-3.5-flash-lite');
   });
 
   it('extracts suggested Gemini replacement model and builds deduplicated fallback chain', () => {
