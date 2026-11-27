@@ -243,6 +243,21 @@
               <label for="apiKeyInput">API Key</label>
               <input id="apiKeyInput" class="mono" type="password" placeholder="Stored locally in extension storage" />
             </div>
+            <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+              <button id="testApiKeyBtn" class="btn btn-sm btn-secondary" type="button">Test Key &amp; Load Models</button>
+              <span id="apiKeyStatusText" class="status-line">Paste key, then load valid models.</span>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="triageModelInput">Stage 1 Triage Model</label>
+                <input id="triageModelInput" class="mono" type="text" list="providerModelsDatalist" placeholder="e.g. gemini-2.5-flash-lite" />
+              </div>
+              <div class="field">
+                <label for="synthesisModelInput">Stage 2 Synthesis Model</label>
+                <input id="synthesisModelInput" class="mono" type="text" list="providerModelsDatalist" placeholder="e.g. gemini-2.5-flash" />
+              </div>
+            </div>
+            <datalist id="providerModelsDatalist"></datalist>
           </div>
 
           <div id="automatedRunBox" class="field">
@@ -273,20 +288,10 @@
 
           <details class="sub-drawer" id="advancedAiDrawer">
             <summary>
-              <span>+ Advanced: Model Slugs, Bridge URL &amp; Prompt Preview</span>
+              <span>+ Advanced: Bridge URL, Custom Endpoint &amp; Prompt Preview</span>
               <span class="drawer-pill">Optional</span>
             </summary>
             <div class="disclosure-body">
-              <div class="grid-2">
-                <div class="field">
-                  <label for="triageModelInput">Stage 1 Triage Model</label>
-                  <input id="triageModelInput" class="mono" type="text" value="gemini-3.8-flash-low" />
-                </div>
-                <div class="field">
-                  <label for="synthesisModelInput">Stage 2 Synthesis Model</label>
-                  <input id="synthesisModelInput" class="mono" type="text" value="gemini-4-argon-high" />
-                </div>
-              </div>
               <div class="field">
                 <label for="bridgeUrlInput">Local Bridge URL</label>
                 <input id="bridgeUrlInput" class="mono" type="url" value="http://127.0.0.1:43110" />

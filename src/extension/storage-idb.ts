@@ -1,5 +1,5 @@
 import type { Investigation, LlmExecutionConfig } from '../domain/types.js';
-import { DEFAULT_LLM_CONFIG } from '../domain/types.js';
+import { DEFAULT_LLM_CONFIG, normalizeLlmConfigModels } from '../domain/types.js';
 
 const DB_NAME = 'gripe_db';
 const DB_VERSION = 1;
@@ -168,13 +168,13 @@ export async function getLlmConfig(): Promise<LlmExecutionConfig> {
       | undefined;
     await txDone(tx);
     if (rec?.value && typeof rec.value === 'object') {
-      return { ...DEFAULT_LLM_CONFIG, ...rec.value };
+      return normalizeLlmConfigModels({ ...DEFAULT_LLM_CONFIG, ...rec.value });
     }
   } catch {
     // Fallback to chrome.storage.local
   }
   const fallback = await getChromeLocal<Partial<LlmExecutionConfig>>(META_LLM_CONFIG);
-  return { ...DEFAULT_LLM_CONFIG, ...(fallback ?? {}) };
+  return normalizeLlmConfigModels({ ...DEFAULT_LLM_CONFIG, ...(fallback ?? {}) });
 }
 
 export async function saveLlmConfig(config: LlmExecutionConfig): Promise<void> {
