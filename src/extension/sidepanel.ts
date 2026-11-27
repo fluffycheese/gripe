@@ -27,7 +27,6 @@ import type {
 } from '../domain/types.js';
 import {
   DEFAULT_LLM_CONFIG,
-  DIRECT_API_VENDOR_MODELS,
   createEmptyInvestigation,
   getRecommendedModelsForConfig,
   isAgyOnlyModelSlug,
@@ -163,9 +162,8 @@ const apiKeyInput = el<HTMLInputElement>('apiKeyInput');
 const testApiKeyBtn = el<HTMLButtonElement>('testApiKeyBtn');
 const apiKeyStatusText = el<HTMLSpanElement>('apiKeyStatusText');
 const apiEndpointInput = el<HTMLInputElement>('apiEndpointInput');
-const triageModelInput = el<HTMLInputElement>('triageModelInput');
-const synthesisModelInput = el<HTMLInputElement>('synthesisModelInput');
-const providerModelsDatalist = el<HTMLDataListElement>('providerModelsDatalist');
+const triageModelInput = el<HTMLSelectElement>('triageModelInput');
+const synthesisModelInput = el<HTMLSelectElement>('synthesisModelInput');
 const automatedRunBox = el<HTMLDivElement>('automatedRunBox');
 const promptHandoffBox = el<HTMLDivElement>('promptHandoffBox');
 
@@ -458,24 +456,36 @@ async function persistActiveInvestigation(inv: Investigation): Promise<void> {
     .catch(() => {});
 }
 
-function populateModelDatalist(cfg: LlmExecutionConfig): void {
-  const recommended = getRecommendedModelsForConfig(cfg.mode, cfg.vendor);
-  const discovered = cfg.mode === 'direct_api' ? (discoveredModelsByVendor[cfg.vendor] ?? []) : [];
-  const options = Array.from(new Set([...discovered, ...recommended.presets]));
+function populateModelSelects(cfg: LlmExecutionConfig): void {
+  const discovered = cfg.mode === 'direct_api' ? discoveredModelsByVendor[cfg.vendor] : undefined;
+  const baseOptions =
+    discovered && discovered.length > 0
+      ? discovered
+      : getRecommendedModelsForConfig(cfg.mode, cfg.vendor).presets;
 
-  providerModelsDatalist.replaceChildren();
-  for (const modelId of options) {
-    const opt = document.createElement('option');
-    opt.value = modelId;
-    providerModelsDatalist.appendChild(opt);
+  const pairs: [HTMLSelectElement, string][] = [
+    [triageModelInput, cfg.triageModel],
+    [synthesisModelInput, cfg.synthesisModel]
+  ];
+  for (const [selectEl, currentModel] of pairs) {
+    const options = Array.from(new Set(baseOptions));
+    if (
+      currentModel &&
+      (cfg.mode !== 'direct_api' || !isAgyOnlyModelSlug(currentModel)) &&
+      !options.includes(currentModel)
+    ) {
+      options.unshift(currentModel);
+    }
+
+    selectEl.replaceChildren();
+    for (const modelId of options) {
+      const opt = document.createElement('option');
+      opt.value = modelId;
+      opt.textContent = modelId;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = currentModel;
   }
-
-  const vendorDefaults =
-    cfg.mode === 'direct_api'
-      ? (DIRECT_API_VENDOR_MODELS[cfg.vendor] ?? DIRECT_API_VENDOR_MODELS.gemini)
-      : recommended;
-  triageModelInput.placeholder = vendorDefaults.triageModel;
-  synthesisModelInput.placeholder = vendorDefaults.synthesisModel;
 }
 
 function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
@@ -486,15 +496,13 @@ function syncLlmConfigToForm(cfg: LlmExecutionConfig): void {
   vendorSelect.value = llmConfig.vendor;
   apiKeyInput.value = llmConfig.apiKey;
   apiEndpointInput.value = llmConfig.apiEndpoint || '';
-  triageModelInput.value = llmConfig.triageModel;
-  synthesisModelInput.value = llmConfig.synthesisModel;
 
   localCliFields.classList.toggle('hidden', llmConfig.mode !== 'local_cli');
   directApiFields.classList.toggle('hidden', llmConfig.mode !== 'direct_api');
   automatedRunBox.classList.toggle('hidden', llmConfig.mode === 'prompt_handoff');
   promptHandoffBox.classList.toggle('hidden', llmConfig.mode !== 'prompt_handoff');
 
-  populateModelDatalist(llmConfig);
+  populateModelSelects(llmConfig);
   updateWizardSummaries(activeInvestigation, computeAuditAccounting(activeInvestigation));
 }
 
@@ -578,21 +586,18 @@ async function handleTestApiKey(): Promise<void> {
     const result = await fetchAvailableProviderModels(cfg);
     if (result.ok) {
       discoveredModelsByVendor[cfg.vendor] = result.models;
-      const vendorPresets = DIRECT_API_VENDOR_MODELS[cfg.vendor]?.presets ?? [];
       const nextTriage =
-        !cfg.triageModel ||
-        isAgyOnlyModelSlug(cfg.triageModel) ||
-        !result.models.includes(cfg.triageModel) ||
-        vendorPresets.includes(cfg.triageModel)
-          ? result.triageModel
-          : cfg.triageModel;
+        Boolean(cfg.triageModel) &&
+        !isAgyOnlyModelSlug(cfg.triageModel) &&
+        result.models.includes(cfg.triageModel)
+          ? cfg.triageModel
+          : result.triageModel;
       const nextSynth =
-        !cfg.synthesisModel ||
-        isAgyOnlyModelSlug(cfg.synthesisModel) ||
-        !result.models.includes(cfg.synthesisModel) ||
-        vendorPresets.includes(cfg.synthesisModel)
-          ? result.synthesisModel
-          : cfg.synthesisModel;
+        Boolean(cfg.synthesisModel) &&
+        !isAgyOnlyModelSlug(cfg.synthesisModel) &&
+        result.models.includes(cfg.synthesisModel)
+          ? cfg.synthesisModel
+          : result.synthesisModel;
       const updated = normalizeLlmConfigModels({
         ...cfg,
         triageModel: nextTriage,
@@ -602,11 +607,11 @@ async function handleTestApiKey(): Promise<void> {
       syncLlmConfigToForm(updated);
       apiKeyStatusText.textContent = `Verified: ${result.models.length} models loaded (${updated.triageModel} / ${updated.synthesisModel})`;
     } else {
-      populateModelDatalist(cfg);
+      populateModelSelects(cfg);
       apiKeyStatusText.textContent = result.error || 'Could not load models for this provider.';
     }
   } catch (err) {
-    populateModelDatalist(cfg);
+    populateModelSelects(cfg);
     apiKeyStatusText.textContent = err instanceof Error ? err.message : String(err);
   } finally {
     testApiKeyBtn.disabled = false;

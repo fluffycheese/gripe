@@ -467,6 +467,7 @@ tbody tr:hover td {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .field label {
@@ -495,6 +496,12 @@ textarea {
   font-size: 0.84rem;
   outline: none;
   transition: border-color 0.15s ease;
+}
+
+select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
 }
 
 textarea {
