@@ -59,11 +59,13 @@ All extension stylesheets (`sidepanel.css`, `dashboard.css`) must declare and co
      - Green (`Connected: outlook.cloud.microsoft`) when an authenticated OWA tab with `#topSearchInput` is detected.
      - Amber/Red (`Not detected` / `Sign in required`) with a 1-click `Open Outlook Web ↗` button when missing.
    - **Top Mode Switcher Tabs**:
-     - `Investigate` (MVP: `Investigation Brief`, `Sweep` controls, live progress, `Triage` runner, and `Open Full Report ↗`).
+     - `Investigate` (MVP: 4-Step Single-Accordion Wizard with `Open Full Dashboard ↗`).
      - `Current Thread` (Reserved hook for `B-001` Single-Email Summarizer & Reply Drafter).
-   - **Progressive Disclosure**: Keep the Side Panel focused on inputs and live run progress. The generated **Prompt Preview** and **LLM Provider Settings** (`Local agy CLI`, `Direct API`, `Zero-Login Prompt Handoff`) use clean collapsible `<details class="panel-disclosure">` sections so the primary workflow fits without clutter.
+   - **4-Step Single-Accordion Wizard**:
+     - Presents four sequential `.wiz-step-card` panels (`Step 1: Investigation Brief`, `Step 2: Collect Emails`, `Step 3: AI Triage & Analysis`, `Step 4: View & Share Reports`) where only one step is expanded at a time, collapsed steps show live `.wiz-summary-pill` status badges (`is-done`, `is-active`, `is-pending`), and each step includes `.wiz-step-footer` `Back` / `Next` navigation plus smart auto-advance on Sweep or Triage completion.
+     - **Progressive Disclosure Sub-Drawers (`.sub-drawer`)**: Secondary configuration (`+ Optional: Tracked People`, `+ Optional: Search Depth & Filters`, `+ Alternative: Import Saved JSON File`, `+ Advanced: Model Slugs, Bridge URL & Prompt Preview`, and `+ Save Files Locally`) stays collapsed inside `<details class="sub-drawer">` elements with summary badges.
 2. **Full-Tab Investigation Dashboard & Report Viewer (`dashboard.html` · `min-width: 1024px`)**:
-   - **Sticky Top Bar**: Brand group (`logo-transparent1.png` + `GRIPE` + active `Investigation` selector), segmented view switcher (`Executive Briefing` · `Technical Dossier` · `Attribution Matrix` · `Exclusion Log` · `Prompt & Import`), and right-aligned action buttons (`Export HTML`, `Export Markdown`, `Export JSON`, `Print / Save PDF`).
+   - **Sticky Top Bar**: Brand group (`logo-transparent1.png` + `GRIPE` + active `Investigation` selector), segmented view switcher (`1. Executive Briefing` · `2. Technical Dossier` · `3. Attribution Matrix` · `4. Exclusion Log` · `Setup, Import & AI`), and right-aligned action buttons (`Open Briefing Doc ↗`, `Open Dossier Doc ↗`, `Save HTML`, `Save Markdown`, `Save JSON`, `Print / Save PDF`).
    - **4-Card KPI Accounting Strip**: Displays `Raw Captures`, `Unique Threads`, `Substantive Evidence`, and `Excluded Noise (Automated + Boilerplate)` so the 100% audit equation is visible at a glance.
    - **6-Column Max Table Density**: All tables (`Attribution Matrix`, chronological findings, and `Exclusion Log`) cap at `<= 6` columns with zero horizontal scrollbars on desktop viewports, stacking secondary metadata (`conversationId`, matched keywords) on a muted sub-line.
 

@@ -284,7 +284,7 @@ export async function runInvestigationTriageAndSynthesis(params: {
   investigation: Investigation;
   config: LlmExecutionConfig;
   fetchImpl?: typeof fetch;
-  onProgress?: (msg: string) => void;
+  onProgress?: (msg: string, progressPct?: number) => void;
 }): Promise<{ investigation: Investigation; accounting: AuditAccounting }> {
   const { investigation, config, fetchImpl, onProgress } = params;
 
@@ -303,8 +303,10 @@ export async function runInvestigationTriageAndSynthesis(params: {
 
   const batches = buildTriageBatchPrompts(investigation.brief, untriagedCandidates);
   for (const batch of batches) {
+    const pct = Math.max(8, Math.round(((batch.batchIndex + 0.25) / (batches.length + 1)) * 100));
     onProgress?.(
-      `Stage 1 Triage: processing batch ${batch.batchIndex + 1}/${batches.length} (${batch.threadKeys.length} threads)...`
+      `Stage 1 Triage: classifying batch ${batch.batchIndex + 1} of ${batches.length} (${batch.threadKeys.length} emails)...`,
+      pct
     );
     const raw = await executeLlmPrompt({
       config,
@@ -368,7 +370,7 @@ export async function runInvestigationTriageAndSynthesis(params: {
 
   const accounting = computeAuditAccounting(stage1Inv);
 
-  onProgress?.('Stage 2 Synthesis: generating Executive Briefing and Technical Dossier...');
+  onProgress?.('Stage 2 Synthesis: writing Executive Briefing and Technical Dossier...', 86);
   const synthesisPrompt = buildSynthesisPrompt(stage1Inv, accounting);
   const synthesisMarkdown = await executeLlmPrompt({
     config,
@@ -387,6 +389,8 @@ export async function runInvestigationTriageAndSynthesis(params: {
     updatedAt: new Date().toISOString(),
     report
   };
+
+  onProgress?.('Reports complete.', 100);
 
   return {
     investigation: finalInv,

@@ -735,6 +735,19 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
     .filter((cid): cid is string => Boolean(cid));
   const consoleScript = generateStandaloneConsoleScript(inv.brief, knownIds);
 
+  const scriptDrawer = h('details', 'panel');
+  scriptDrawer.style.padding = '10px 12px';
+  const scriptSummary = h('summary');
+  scriptSummary.style.cursor = 'pointer';
+  scriptSummary.style.fontWeight = '600';
+  scriptSummary.textContent = `+ Advanced: Manual DevTools Console Script Fallback (${knownIds.length} delta IDs)`;
+  scriptDrawer.appendChild(scriptSummary);
+
+  const scriptInner = h('div');
+  scriptInner.style.marginTop = '10px';
+  scriptInner.style.display = 'flex';
+  scriptInner.style.flexDirection = 'column';
+  scriptInner.style.gap = '8px';
   const scriptRow = h('div', 'row');
   const copyScriptBtn = h('button', 'btn btn-secondary', 'Copy Standalone Console Script');
   copyScriptBtn.type = 'button';
@@ -746,18 +759,15 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
     );
   });
   scriptRow.appendChild(copyScriptBtn);
-  scriptRow.appendChild(
-    h('span', 'field-hint', `Delta skip IDs included: ${knownIds.length}`)
-  );
-  importPanel.appendChild(scriptRow);
-
-  const scriptPreview = h('pre', 'code-preview', consoleScript);
-  importPanel.appendChild(scriptPreview);
+  scriptInner.appendChild(scriptRow);
+  scriptInner.appendChild(h('pre', 'code-preview', consoleScript));
+  scriptDrawer.appendChild(scriptInner);
+  importPanel.appendChild(scriptDrawer);
 
   // 2. LLM Execution Mode Settings
   const llmPanel = h('section', 'panel');
   const llmHead = h('div', 'panel-header');
-  llmHead.appendChild(h('h2', 'panel-title', '2. LLM Execution Mode (Extension Origin)'));
+  llmHead.appendChild(h('h2', 'panel-title', '2. AI Analysis & Provider Setup'));
   llmHead.appendChild(h('span', 'eyebrow', llmConfig.mode));
   llmPanel.appendChild(llmHead);
 
@@ -766,8 +776,8 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   const modeSelect = h('select') as HTMLSelectElement;
   for (const [val, label] of [
     ['local_cli', 'Local agy CLI Bridge (http://127.0.0.1:43110)'],
-    ['direct_api', 'Direct REST API (Extension Origin fetch)'],
-    ['prompt_handoff', 'Zero-Login Prompt Handoff']
+    ['direct_api', 'Direct REST API Key (Extension Origin fetch)'],
+    ['prompt_handoff', 'Copy & Paste with Web AI (No API Key)']
   ]) {
     const opt = h('option', undefined, label);
     opt.value = val;
@@ -778,19 +788,14 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   llmPanel.appendChild(modeField);
 
   const bridgeWrap = h('div', 'field');
-  bridgeWrap.appendChild(h('label', undefined, 'Local Bridge URL'));
   const bridgeRow = h('div', 'row');
-  const bridgeInput = h('input', 'mono') as HTMLInputElement;
-  bridgeInput.type = 'url';
-  bridgeInput.value = llmConfig.bridgeUrl;
-  bridgeInput.style.flex = '1';
+  const bridgeHint = h('span', 'field-hint', 'Local bridge command: npm run bridge');
+  bridgeHint.style.flex = '1';
   const checkBridgeBtn = h('button', 'btn btn-sm btn-secondary', 'Check Bridge');
   checkBridgeBtn.type = 'button';
-  bridgeRow.appendChild(bridgeInput);
+  bridgeRow.appendChild(bridgeHint);
   bridgeRow.appendChild(checkBridgeBtn);
   bridgeWrap.appendChild(bridgeRow);
-  const bridgeHint = h('span', 'field-hint', 'Start local bridge via npm run bridge');
-  bridgeWrap.appendChild(bridgeHint);
   llmPanel.appendChild(bridgeWrap);
 
   const directWrap = h('div', 'field');
@@ -813,19 +818,40 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   keyInput.type = 'password';
   keyInput.placeholder = 'Stored locally in extension storage';
   keyInput.value = llmConfig.apiKey;
-  const endpointLabel = h('label', undefined, 'Custom Endpoint (optional)');
-  const endpointInput = h('input', 'mono') as HTMLInputElement;
-  endpointInput.type = 'url';
-  endpointInput.placeholder = 'Default vendor endpoint';
-  endpointInput.value = llmConfig.apiEndpoint || '';
-
   directWrap.appendChild(vendorLabel);
   directWrap.appendChild(vendorSelect);
   directWrap.appendChild(keyLabel);
   directWrap.appendChild(keyInput);
-  directWrap.appendChild(endpointLabel);
-  directWrap.appendChild(endpointInput);
   llmPanel.appendChild(directWrap);
+
+  const advAiDrawer = h('details', 'panel');
+  advAiDrawer.style.padding = '10px 12px';
+  const advAiSummary = h('summary');
+  advAiSummary.style.cursor = 'pointer';
+  advAiSummary.style.fontWeight = '600';
+  advAiSummary.textContent = '+ Advanced: Model Slugs, Bridge URL & Custom Endpoint';
+  advAiDrawer.appendChild(advAiSummary);
+
+  const advInner = h('div');
+  advInner.style.marginTop = '10px';
+  advInner.style.display = 'flex';
+  advInner.style.flexDirection = 'column';
+  advInner.style.gap = '8px';
+
+  const bridgeUrlField = h('div', 'field');
+  bridgeUrlField.appendChild(h('label', undefined, 'Local Bridge URL'));
+  const bridgeInput = h('input', 'mono') as HTMLInputElement;
+  bridgeInput.type = 'url';
+  bridgeInput.value = llmConfig.bridgeUrl;
+  bridgeUrlField.appendChild(bridgeInput);
+
+  const endpointField = h('div', 'field');
+  endpointField.appendChild(h('label', undefined, 'Custom REST Endpoint (optional)'));
+  const endpointInput = h('input', 'mono') as HTMLInputElement;
+  endpointInput.type = 'url';
+  endpointInput.placeholder = 'Default vendor endpoint';
+  endpointInput.value = llmConfig.apiEndpoint || '';
+  endpointField.appendChild(endpointInput);
 
   const modelsGrid = h('div', 'two-col');
   const triageField = h('div', 'field');
@@ -844,7 +870,12 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
 
   modelsGrid.appendChild(triageField);
   modelsGrid.appendChild(synthField);
-  llmPanel.appendChild(modelsGrid);
+
+  advInner.appendChild(bridgeUrlField);
+  advInner.appendChild(endpointField);
+  advInner.appendChild(modelsGrid);
+  advAiDrawer.appendChild(advInner);
+  llmPanel.appendChild(advAiDrawer);
 
   const syncVisibility = () => {
     bridgeWrap.classList.toggle('hidden', modeSelect.value !== 'local_cli');
@@ -890,7 +921,7 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
       : `Bridge offline: ${res.error || 'Run npm run bridge'}`;
   });
 
-  const runPanelBtn = h('button', 'btn btn-primary', 'Run Triage & Synthesis');
+  const runPanelBtn = h('button', 'btn btn-primary', 'Run AI Triage & Build Reports');
   runPanelBtn.type = 'button';
   runPanelBtn.addEventListener('click', () => {
     void persistLlmFromControls().then(() => handleRunTriage());
@@ -905,7 +936,7 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   const handoffPanel = h('section', 'panel');
   const handoffHead = h('div', 'panel-header');
   handoffHead.appendChild(
-    h('h2', 'panel-title', '3. Zero-Login Prompt Handoff & AI Markdown Importer')
+    h('h2', 'panel-title', '3. Copy & Paste Web AI Handoff')
   );
   const handoff = buildPromptHandoffBundle(inv, accounting);
   handoffHead.appendChild(
@@ -921,7 +952,7 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   const copyHandoffBtn = h(
     'button',
     'btn btn-primary',
-    'Copy Dynamic Prompt & Clean Evidence'
+    '1. Copy Dynamic Prompt & Clean Evidence'
   );
   copyHandoffBtn.type = 'button';
   copyHandoffBtn.addEventListener('click', async () => {
@@ -934,8 +965,17 @@ function renderPromptAndImportTab(inv: Investigation, accounting: AuditAccountin
   handoffActions.appendChild(copyHandoffBtn);
   handoffPanel.appendChild(handoffActions);
 
+  const promptDrawer = h('details', 'panel');
+  promptDrawer.style.padding = '10px 12px';
+  const promptSummary = h('summary');
+  promptSummary.style.cursor = 'pointer';
+  promptSummary.style.fontWeight = '600';
+  promptSummary.textContent = '+ Inspect Clean Prompt Text';
+  promptDrawer.appendChild(promptSummary);
   const promptPre = h('pre', 'code-preview', handoff.promptText);
-  handoffPanel.appendChild(promptPre);
+  promptPre.style.marginTop = '10px';
+  promptDrawer.appendChild(promptPre);
+  handoffPanel.appendChild(promptDrawer);
 
   const mdField = h('div', 'field');
   mdField.appendChild(h('label', undefined, 'Paste AI Markdown Response'));
@@ -1055,7 +1095,8 @@ async function handleRunTriage(): Promise<void> {
     const result = await runInvestigationTriageAndSynthesis({
       investigation: activeInvestigation,
       config: llmConfig,
-      onProgress: (msg) => setStatus(msg, 'neutral')
+      onProgress: (msg, progressPct) =>
+        setStatus(typeof progressPct === 'number' ? `${msg} (${progressPct}%)` : msg, 'neutral')
     });
     await persistActiveInvestigation(result.investigation);
     renderAll();
