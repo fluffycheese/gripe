@@ -8,12 +8,15 @@ import {
   parseTriageBatchResponse
 } from './prompts.js';
 import { buildCompleteReportBundle } from './reports.js';
-import type {
-  AuditAccounting,
-  ExclusionEntry,
-  Investigation,
-  LlmExecutionConfig,
-  TriageVerdict
+import {
+  DIRECT_API_VENDOR_MODELS,
+  isAgyOnlyModelSlug,
+  type AuditAccounting,
+  type DirectApiVendor,
+  type ExclusionEntry,
+  type Investigation,
+  type LlmExecutionConfig,
+  type TriageVerdict
 } from './types.js';
 
 export interface LocalBridgeHealthResult {
@@ -26,9 +29,90 @@ export interface LocalBridgeHealthResult {
   error?: string;
 }
 
+export interface ProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  triageModel: string;
+  synthesisModel: string;
+  error?: string;
+}
+
 function normalizeBaseUrl(url: string | undefined, fallback: string): string {
   const raw = (url || fallback).trim();
   return raw.replace(/\/+$/, '');
+}
+
+/** Recursively clones a JSON Schema while omitting additionalProperties for Gemini OpenAPI compatibility. */
+export function toGeminiResponseSchema(schema: object): Record<string, unknown> {
+  const clone = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(clone);
+    }
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'additionalProperties') continue;
+        out[k] = clone(v);
+      }
+      return out;
+    }
+    return value;
+  };
+  return clone(schema) as Record<string, unknown>;
+}
+
+function resolveEffectiveModel(
+  config: LlmExecutionConfig,
+  requestedModel: string,
+  hasJsonSchema: boolean
+): string {
+  let candidate = (requestedModel || '').trim();
+  if (config.mode !== 'direct_api') {
+    return candidate;
+  }
+  if (config.vendor === 'gemini') {
+    candidate = candidate.replace(/^models\//i, '');
+  }
+  if (!candidate || isAgyOnlyModelSlug(candidate)) {
+    const defaults = DIRECT_API_VENDOR_MODELS[config.vendor] ?? DIRECT_API_VENDOR_MODELS.gemini;
+    return hasJsonSchema ? defaults.triageModel : defaults.synthesisModel;
+  }
+  return candidate;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeRetryDelayMs(res: Response, attempt: number, baseDelayMs: number): number {
+  const maxCapMs = baseDelayMs < 100 ? Math.max(baseDelayMs * 4, 20) : 15_000;
+  let delayMs = Math.min(maxCapMs, baseDelayMs * Math.pow(2, attempt));
+  const retryAfterRaw = res.headers?.get('Retry-After');
+  if (retryAfterRaw && /^\d+(?:\.\d+)?$/.test(retryAfterRaw.trim())) {
+    const retryAfterMs = Math.round(Number(retryAfterRaw.trim()) * 1000);
+    delayMs = Math.min(maxCapMs, Math.max(delayMs, retryAfterMs));
+  }
+  return delayMs;
+}
+
+async function fetchWithRetry(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  maxRetries: number,
+  baseDelayMs: number
+): Promise<Response> {
+  let res: Response | null = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    res = await fetchImpl(url, init);
+    if ((res.status !== 429 && res.status !== 503) || attempt >= maxRetries) {
+      return res;
+    }
+    const delayMs = computeRetryDelayMs(res, attempt, baseDelayMs);
+    await sleep(delayMs);
+  }
+  return res as Response;
 }
 
 export async function checkLocalBridgeHealth(
@@ -89,9 +173,13 @@ export async function executeLlmPrompt(params: {
   model: string;
   jsonSchema?: object;
   fetchImpl?: typeof fetch;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
 }): Promise<string> {
   const { config, prompt, systemInstruction, model, jsonSchema } = params;
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
+  const maxRetries = params.maxRetries ?? (config.mode === 'direct_api' ? 2 : 0);
+  const retryBaseDelayMs = params.retryBaseDelayMs ?? 1500;
 
   if (config.mode === 'prompt_handoff') {
     throw new Error(
@@ -99,20 +187,28 @@ export async function executeLlmPrompt(params: {
     );
   }
 
+  const effectiveModel = resolveEffectiveModel(config, model, Boolean(jsonSchema));
+
   if (config.mode === 'local_cli') {
     const baseUrl = normalizeBaseUrl(config.bridgeUrl, 'http://127.0.0.1:43110');
     let res: Response;
     try {
-      res = await fetchImpl(`${baseUrl}/api/llm`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          prompt,
-          ...(systemInstruction ? { systemInstruction } : {}),
-          ...(jsonSchema ? { jsonSchema } : {})
-        })
-      });
+      res = await fetchWithRetry(
+        fetchImpl,
+        `${baseUrl}/api/llm`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: effectiveModel,
+            prompt,
+            ...(systemInstruction ? { systemInstruction } : {}),
+            ...(jsonSchema ? { jsonSchema } : {})
+          })
+        },
+        maxRetries,
+        retryBaseDelayMs
+      );
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
@@ -145,7 +241,7 @@ export async function executeLlmPrompt(params: {
       config.apiEndpoint,
       'https://generativelanguage.googleapis.com/v1beta'
     );
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const url = `${base}/models/${encodeURIComponent(effectiveModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const body: Record<string, unknown> = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }]
     };
@@ -153,17 +249,36 @@ export async function executeLlmPrompt(params: {
       body.systemInstruction = { parts: [{ text: systemInstruction.trim() }] };
     }
     if (jsonSchema) {
-      body.generationConfig = { responseMimeType: 'application/json' };
+      body.generationConfig = {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: toGeminiResponseSchema(jsonSchema)
+      };
     }
 
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
+    const res = await fetchWithRetry(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify(body)
+      },
+      maxRetries,
+      retryBaseDelayMs
+    );
     if (!res.ok) {
       const detail = await readErrorBody(res);
-      throw new Error(`Gemini API error (HTTP ${res.status}): ${detail || res.statusText}`);
+      const hint =
+        res.status === 404
+          ? ` Model "${effectiveModel}" was not found. Click "Test Key & Load Models" or select gemini-2.5-flash-lite / gemini-2.5-flash.`
+          : '';
+      throw new Error(
+        `Gemini API error (HTTP ${res.status}): ${detail || res.statusText}${hint}`
+      );
     }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -193,18 +308,24 @@ export async function executeLlmPrompt(params: {
 
     const schemaRootType = (jsonSchema as { type?: string } | undefined)?.type;
     const body: Record<string, unknown> = {
-      model,
+      model: effectiveModel,
       messages: buildChatMessages(prompt, systemInstruction),
       ...(jsonSchema && schemaRootType === 'object'
         ? { response_format: { type: 'json_object' } }
         : {})
     };
 
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body)
-    });
+    const res = await fetchWithRetry(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body)
+      },
+      maxRetries,
+      retryBaseDelayMs
+    );
     if (!res.ok) {
       const detail = await readErrorBody(res);
       throw new Error(`${vendor} API error (HTTP ${res.status}): ${detail || res.statusText}`);
@@ -220,7 +341,7 @@ export async function executeLlmPrompt(params: {
   if (vendor === 'anthropic') {
     const url = (config.apiEndpoint || 'https://api.anthropic.com/v1/messages').trim();
     const body: Record<string, unknown> = {
-      model,
+      model: effectiveModel,
       max_tokens: 4096,
       ...(systemInstruction && systemInstruction.trim()
         ? { system: systemInstruction.trim() }
@@ -228,15 +349,21 @@ export async function executeLlmPrompt(params: {
       messages: [{ role: 'user', content: prompt }]
     };
 
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
+    const res = await fetchWithRetry(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01'
+        },
+        body: JSON.stringify(body)
       },
-      body: JSON.stringify(body)
-    });
+      maxRetries,
+      retryBaseDelayMs
+    );
     if (!res.ok) {
       const detail = await readErrorBody(res);
       throw new Error(`Anthropic API error (HTTP ${res.status}): ${detail || res.statusText}`);
@@ -257,16 +384,22 @@ export async function executeLlmPrompt(params: {
   // ollama
   const url = (config.apiEndpoint || 'http://localhost:11434/api/chat').trim();
   const body: Record<string, unknown> = {
-    model,
+    model: effectiveModel,
     stream: false,
     messages: buildChatMessages(prompt, systemInstruction),
     ...(jsonSchema ? { format: jsonSchema } : {})
   };
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
+  const res = await fetchWithRetry(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    },
+    maxRetries,
+    retryBaseDelayMs
+  );
   if (!res.ok) {
     const detail = await readErrorBody(res);
     throw new Error(`Ollama API error (HTTP ${res.status}): ${detail || res.statusText}`);
@@ -280,51 +413,219 @@ export async function executeLlmPrompt(params: {
   return text;
 }
 
-export async function runInvestigationTriageAndSynthesis(params: {
-  investigation: Investigation;
-  config: LlmExecutionConfig;
-  fetchImpl?: typeof fetch;
-  onProgress?: (msg: string, progressPct?: number) => void;
-}): Promise<{ investigation: Investigation; accounting: AuditAccounting }> {
-  const { investigation, config, fetchImpl, onProgress } = params;
+const GEMINI_EXCLUDED_MODEL_RE = /embedding|imagen|veo|aqa|tts/i;
 
-  if (config.mode === 'prompt_handoff') {
-    throw new Error(
-      'Cannot run automated Triage & Synthesis in Prompt Handoff Mode. Copy the handoff bundle and import the generated Markdown report instead.'
-    );
+function getGeminiSortRank(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower === 'gemini-2.5-flash-lite') return 0;
+  if (lower === 'gemini-2.5-flash') return 1;
+  if (lower === 'gemini-2.5-pro') return 2;
+  if (lower.startsWith('gemini-2.5-')) return 3;
+  if (lower === 'gemini-2.0-flash-lite') return 4;
+  if (lower === 'gemini-2.0-flash') return 5;
+  if (lower.startsWith('gemini-2.0-')) return 6;
+  return 10;
+}
+
+function pickVerifiedModels(
+  vendor: DirectApiVendor,
+  models: string[]
+): { triageModel: string; synthesisModel: string } {
+  const defaults = DIRECT_API_VENDOR_MODELS[vendor] ?? DIRECT_API_VENDOR_MODELS.gemini;
+  if (!models.length) {
+    return {
+      triageModel: defaults.triageModel,
+      synthesisModel: defaults.synthesisModel
+    };
   }
 
-  const excludedKeys = new Set(investigation.exclusionLog.map((e) => e.key));
-  const nextVerdicts: Record<string, TriageVerdict> = { ...investigation.triageVerdicts };
+  if (vendor === 'gemini') {
+    const triageOrder = [
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash'
+    ];
+    const synthOrder = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+    const triageModel =
+      triageOrder.find((m) => models.includes(m)) ??
+      models.find((m) => /flash-lite/i.test(m)) ??
+      models.find((m) => /flash/i.test(m)) ??
+      models[0];
+    const synthesisModel =
+      synthOrder.find((m) => models.includes(m)) ??
+      models.find((m) => /2\.5-(?:flash|pro)$/i.test(m)) ??
+      models.find((m) => !/lite/i.test(m)) ??
+      models[0];
+    return { triageModel, synthesisModel };
+  }
 
-  const untriagedCandidates = Object.values(investigation.threads).filter(
-    (t) => !excludedKeys.has(t.key) && !nextVerdicts[t.key]
-  );
+  const triageModel =
+    models.includes(defaults.triageModel)
+      ? defaults.triageModel
+      : defaults.presets.find((p) => models.includes(p)) ?? models[0];
+  const synthesisModel =
+    models.includes(defaults.synthesisModel)
+      ? defaults.synthesisModel
+      : defaults.presets.find((p) => models.includes(p) && p !== triageModel) ?? models[0];
 
-  const batches = buildTriageBatchPrompts(investigation.brief, untriagedCandidates);
-  for (const batch of batches) {
-    const pct = Math.max(8, Math.round(((batch.batchIndex + 0.25) / (batches.length + 1)) * 100));
-    onProgress?.(
-      `Stage 1 Triage: classifying batch ${batch.batchIndex + 1} of ${batches.length} (${batch.threadKeys.length} emails)...`,
-      pct
-    );
-    const raw = await executeLlmPrompt({
-      config,
-      prompt: batch.prompt,
-      systemInstruction: batch.systemInstruction,
-      model: config.triageModel,
-      jsonSchema: TRIAGE_JSON_SCHEMA,
-      fetchImpl
-    });
-    const verdicts = parseTriageBatchResponse(raw);
-    for (const v of verdicts) {
-      if (investigation.threads[v.key]) {
-        nextVerdicts[v.key] = v;
+  return { triageModel, synthesisModel };
+}
+
+function resolveModelsEndpoint(vendor: DirectApiVendor, apiEndpoint?: string): string {
+  const raw = (apiEndpoint || '').trim().replace(/\/+$/, '');
+  if (vendor === 'openrouter') {
+    if (!raw) return 'https://openrouter.ai/api/v1/models';
+    if (raw.endsWith('/chat/completions')) return raw.replace(/\/chat\/completions$/, '/models');
+    return raw.endsWith('/models') ? raw : `${raw}/models`;
+  }
+  if (vendor === 'openai') {
+    if (!raw) return 'https://api.openai.com/v1/models';
+    if (raw.endsWith('/chat/completions')) return raw.replace(/\/chat\/completions$/, '/models');
+    return raw.endsWith('/models') ? raw : `${raw}/models`;
+  }
+  if (vendor === 'anthropic') {
+    if (!raw) return 'https://api.anthropic.com/v1/models';
+    if (raw.endsWith('/messages')) return raw.replace(/\/messages$/, '/models');
+    return raw.endsWith('/models') ? raw : `${raw}/models`;
+  }
+  // ollama
+  if (!raw) return 'http://localhost:11434/api/tags';
+  if (raw.endsWith('/api/chat')) return raw.replace(/\/api\/chat$/, '/api/tags');
+  if (raw.endsWith('/api/generate')) return raw.replace(/\/api\/generate$/, '/api/tags');
+  return raw.endsWith('/api/tags') ? raw : `${raw}/api/tags`;
+}
+
+/** Tests provider credentials and returns verified available model IDs plus recommended defaults. */
+export async function fetchAvailableProviderModels(
+  config: LlmExecutionConfig,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<ProviderModelsResult> {
+  const vendor = config.vendor;
+  const defaults = DIRECT_API_VENDOR_MODELS[vendor] ?? DIRECT_API_VENDOR_MODELS.gemini;
+  const apiKey = (config.apiKey || '').trim();
+
+  if (vendor !== 'ollama' && !apiKey) {
+    return {
+      ok: false,
+      models: [...defaults.presets],
+      triageModel: defaults.triageModel,
+      synthesisModel: defaults.synthesisModel,
+      error: `Missing API key for Direct REST API vendor "${vendor}".`
+    };
+  }
+
+  try {
+    let url = '';
+    const headers: Record<string, string> = {};
+
+    if (vendor === 'gemini') {
+      const base = normalizeBaseUrl(
+        config.apiEndpoint,
+        'https://generativelanguage.googleapis.com/v1beta'
+      );
+      url = `${base}/models?pageSize=100&key=${encodeURIComponent(apiKey)}`;
+      headers['x-goog-api-key'] = apiKey;
+    } else if (vendor === 'openrouter' || vendor === 'openai') {
+      url = resolveModelsEndpoint(vendor, config.apiEndpoint);
+      headers.Authorization = `Bearer ${apiKey}`;
+      if (vendor === 'openrouter') {
+        headers['X-Title'] = 'GRIPE Extension';
       }
+    } else if (vendor === 'anthropic') {
+      url = resolveModelsEndpoint('anthropic', config.apiEndpoint);
+      headers['x-api-key'] = apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+    } else {
+      url = resolveModelsEndpoint('ollama', config.apiEndpoint);
     }
-  }
 
-  // Keep exclusionLog synchronized with BOILERPLATE_NOISE verdicts for 100% audit balance
+    const res = await fetchImpl(url, { method: 'GET', headers });
+    if (!res.ok) {
+      const detail = await readErrorBody(res);
+      return {
+        ok: false,
+        models: [...defaults.presets],
+        triageModel: defaults.triageModel,
+        synthesisModel: defaults.synthesisModel,
+        error: `${vendor} models request failed (HTTP ${res.status}): ${detail || res.statusText}`
+      };
+    }
+
+    const payload = (await res.json()) as Record<string, unknown>;
+    let models: string[] = [];
+
+    if (vendor === 'gemini') {
+      const rawModels = Array.isArray(payload.models)
+        ? (payload.models as Array<{ name?: string; supportedGenerationMethods?: string[] }>)
+        : [];
+      const seen = new Set<string>();
+      const filtered = rawModels
+        .filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m) => (m.name || '').replace(/^models\//i, '').trim())
+        .filter((id) => Boolean(id) && !GEMINI_EXCLUDED_MODEL_RE.test(id))
+        .filter((id) => {
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        });
+
+      models = filtered.sort((a, b) => {
+        const diff = getGeminiSortRank(a) - getGeminiSortRank(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      });
+    } else if (vendor === 'ollama') {
+      const rawModels = Array.isArray(payload.models)
+        ? (payload.models as Array<{ name?: string }>)
+        : [];
+      models = Array.from(
+        new Set(rawModels.map((m) => (m.name || '').trim()).filter(Boolean))
+      );
+    } else {
+      const rawModels = Array.isArray(payload.data)
+        ? (payload.data as Array<{ id?: string }>)
+        : [];
+      models = Array.from(
+        new Set(rawModels.map((m) => (m.id || '').trim()).filter(Boolean))
+      );
+    }
+
+    if (!models.length) {
+      return {
+        ok: false,
+        models: [...defaults.presets],
+        triageModel: defaults.triageModel,
+        synthesisModel: defaults.synthesisModel,
+        error: `No compatible models returned by ${vendor}.`
+      };
+    }
+
+    const picked = pickVerifiedModels(vendor, models);
+    return {
+      ok: true,
+      models,
+      triageModel: picked.triageModel,
+      synthesisModel: picked.synthesisModel
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      models: [...defaults.presets],
+      triageModel: defaults.triageModel,
+      synthesisModel: defaults.synthesisModel,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+function buildStage1Snapshot(
+  investigation: Investigation,
+  nextVerdicts: Record<string, TriageVerdict>
+): { investigation: Investigation; accounting: AuditAccounting } {
   const nonBoilerplateExclusions = investigation.exclusionLog.filter(
     (e) =>
       e.category === 'AUTOMATED_NOISE' ||
@@ -363,12 +664,83 @@ export async function runInvestigationTriageAndSynthesis(params: {
   const stage1Inv: Investigation = {
     ...investigation,
     updatedAt: new Date().toISOString(),
-    triageVerdicts: nextVerdicts,
+    triageVerdicts: { ...nextVerdicts },
     exclusionLog: nextExclusionLog,
     attributionMatrix: nextAttributionMatrix
   };
 
-  const accounting = computeAuditAccounting(stage1Inv);
+  return {
+    investigation: stage1Inv,
+    accounting: computeAuditAccounting(stage1Inv)
+  };
+}
+
+export async function runInvestigationTriageAndSynthesis(params: {
+  investigation: Investigation;
+  config: LlmExecutionConfig;
+  fetchImpl?: typeof fetch;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  onProgress?: (msg: string, progressPct?: number) => void;
+  onBatchComplete?: (
+    partialInvestigation: Investigation,
+    accounting: AuditAccounting
+  ) => Promise<void> | void;
+}): Promise<{ investigation: Investigation; accounting: AuditAccounting }> {
+  const {
+    investigation,
+    config,
+    fetchImpl,
+    maxRetries,
+    retryBaseDelayMs,
+    onProgress,
+    onBatchComplete
+  } = params;
+
+  if (config.mode === 'prompt_handoff') {
+    throw new Error(
+      'Cannot run automated Triage & Synthesis in Prompt Handoff Mode. Copy the handoff bundle and import the generated Markdown report instead.'
+    );
+  }
+
+  const excludedKeys = new Set(investigation.exclusionLog.map((e) => e.key));
+  const nextVerdicts: Record<string, TriageVerdict> = { ...investigation.triageVerdicts };
+
+  const untriagedCandidates = Object.values(investigation.threads).filter(
+    (t) => !excludedKeys.has(t.key) && !nextVerdicts[t.key]
+  );
+
+  const batches = buildTriageBatchPrompts(investigation.brief, untriagedCandidates);
+  for (const batch of batches) {
+    const pct = Math.max(8, Math.round(((batch.batchIndex + 0.25) / (batches.length + 1)) * 100));
+    onProgress?.(
+      `Stage 1 Triage: classifying batch ${batch.batchIndex + 1} of ${batches.length} (${batch.threadKeys.length} emails)...`,
+      pct
+    );
+    const raw = await executeLlmPrompt({
+      config,
+      prompt: batch.prompt,
+      systemInstruction: batch.systemInstruction,
+      model: config.triageModel,
+      jsonSchema: TRIAGE_JSON_SCHEMA,
+      fetchImpl,
+      maxRetries,
+      retryBaseDelayMs
+    });
+    const verdicts = parseTriageBatchResponse(raw);
+    for (const v of verdicts) {
+      if (investigation.threads[v.key]) {
+        nextVerdicts[v.key] = v;
+      }
+    }
+
+    if (onBatchComplete) {
+      const snapshot = buildStage1Snapshot(investigation, nextVerdicts);
+      await onBatchComplete(snapshot.investigation, snapshot.accounting);
+    }
+  }
+
+  const { investigation: stage1Inv, accounting } = buildStage1Snapshot(investigation, nextVerdicts);
 
   onProgress?.('Stage 2 Synthesis: writing Executive Briefing and Technical Dossier...', 86);
   const synthesisPrompt = buildSynthesisPrompt(stage1Inv, accounting);
@@ -378,7 +750,9 @@ export async function runInvestigationTriageAndSynthesis(params: {
     systemInstruction:
       'You are an audit-grade investigator. Follow the exact Markdown heading template and never use em-dashes.',
     model: config.synthesisModel,
-    fetchImpl
+    fetchImpl,
+    maxRetries,
+    retryBaseDelayMs
   });
 
   const draft = parseImportedMarkdownReport(synthesisMarkdown, stage1Inv);

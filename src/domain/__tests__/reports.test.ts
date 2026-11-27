@@ -3,7 +3,9 @@ import { parseParticipantsInput } from '../attribution.js';
 import {
   checkLocalBridgeHealth,
   executeLlmPrompt,
-  runInvestigationTriageAndSynthesis
+  fetchAvailableProviderModels,
+  runInvestigationTriageAndSynthesis,
+  toGeminiResponseSchema
 } from '../llm-providers.js';
 import { preParseAndMergeSweep } from '../pre-parser.js';
 import {
@@ -20,7 +22,14 @@ import {
   renderTechnicalDossierHtml,
   renderTechnicalDossierMarkdown
 } from '../reports.js';
-import { DEFAULT_LLM_CONFIG, createEmptyInvestigation } from '../types.js';
+import {
+  DEFAULT_LLM_CONFIG,
+  DIRECT_API_VENDOR_MODELS,
+  createEmptyInvestigation,
+  getRecommendedModelsForConfig,
+  isAgyOnlyModelSlug,
+  normalizeLlmConfigModels
+} from '../types.js';
 
 const FORBIDDEN_EM_DASH_RE = new RegExp(`\\u2014|&${'mdash'};`, 'i');
 
@@ -382,6 +391,356 @@ describe('llm-providers 3 execution modes', () => {
     expect(result.accounting.automatedNoiseCount).toBe(1);
     expect(result.accounting.boilerplateNoiseCount).toBe(1);
     expect(result.investigation.report?.executiveBriefingHtml).toContain('@page');
+  });
+
+  it('normalizes model configs across local_cli and direct_api vendors and auto-remaps agy slugs', async () => {
+    expect(isAgyOnlyModelSlug('gemini-3.8-flash-low')).toBe(true);
+    expect(isAgyOnlyModelSlug('gemini-4-argon-high')).toBe(true);
+    expect(isAgyOnlyModelSlug('gemini-2.5-flash')).toBe(false);
+
+    const localRec = getRecommendedModelsForConfig('local_cli', 'gemini');
+    expect(localRec.triageModel).toBe('gemini-3.8-flash-low');
+    expect(localRec.synthesisModel).toBe('gemini-4-argon-high');
+
+    const geminiNorm = normalizeLlmConfigModels(
+      {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        triageModel: 'gemini-3.8-flash-low',
+        synthesisModel: 'gemini-4-argon-high'
+      },
+      'local_cli',
+      'gemini'
+    );
+    expect(geminiNorm.triageModel).toBe(DIRECT_API_VENDOR_MODELS.gemini.triageModel);
+    expect(geminiNorm.synthesisModel).toBe(DIRECT_API_VENDOR_MODELS.gemini.synthesisModel);
+
+    const strippedNorm = normalizeLlmConfigModels({
+      ...DEFAULT_LLM_CONFIG,
+      mode: 'direct_api',
+      vendor: 'gemini',
+      triageModel: 'models/gemini-2.5-flash-lite',
+      synthesisModel: 'models/gemini-2.5-pro'
+    });
+    expect(strippedNorm.triageModel).toBe('gemini-2.5-flash-lite');
+    expect(strippedNorm.synthesisModel).toBe('gemini-2.5-pro');
+
+    const vendorSwitchNorm = normalizeLlmConfigModels(
+      {
+        ...geminiNorm,
+        vendor: 'anthropic'
+      },
+      'direct_api',
+      'gemini'
+    );
+    expect(vendorSwitchNorm.triageModel).toBe(DIRECT_API_VENDOR_MODELS.anthropic.triageModel);
+    expect(vendorSwitchNorm.synthesisModel).toBe(DIRECT_API_VENDOR_MODELS.anthropic.synthesisModel);
+
+    const backToLocal = normalizeLlmConfigModels(
+      {
+        ...vendorSwitchNorm,
+        mode: 'local_cli'
+      },
+      'direct_api',
+      'anthropic'
+    );
+    expect(backToLocal.triageModel).toBe(DEFAULT_LLM_CONFIG.triageModel);
+    expect(backToLocal.synthesisModel).toBe(DEFAULT_LLM_CONFIG.synthesisModel);
+
+    const seenUrls: string[] = [];
+    const seenHeaders: Array<Record<string, string>> = [];
+
+    const mockGeminiFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenUrls.push(String(input));
+      seenHeaders.push((init?.headers as Record<string, string>) || {});
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }]
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-key'
+      },
+      prompt: 'triage',
+      model: 'gemini-3.8-flash-low',
+      jsonSchema: TRIAGE_JSON_SCHEMA,
+      fetchImpl: mockGeminiFetch
+    });
+
+    await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-key'
+      },
+      prompt: 'synthesize',
+      model: 'models/gemini-4-argon-high',
+      fetchImpl: mockGeminiFetch
+    });
+
+    expect(seenUrls[0]).toContain('/models/gemini-2.5-flash-lite:generateContent');
+    expect(seenUrls[1]).toContain('/models/gemini-2.5-flash:generateContent');
+    expect(seenHeaders[0]['x-goog-api-key']).toBe('gem-key');
+  });
+
+  it('strips additionalProperties in toGeminiResponseSchema and enforces Gemini responseSchema + 404 hint', async () => {
+    const cleaned = toGeminiResponseSchema(TRIAGE_JSON_SCHEMA);
+    expect(cleaned).not.toHaveProperty('additionalProperties');
+    const serialized = JSON.stringify(cleaned);
+    expect(serialized).not.toContain('additionalProperties');
+    expect(cleaned.type).toBe('object');
+
+    let capturedBody: Record<string, unknown> = {};
+    let capturedHeaders: Record<string, string> = {};
+    const schemaFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      capturedHeaders = (init?.headers as Record<string, string>) || {};
+      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }]
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-key-2'
+      },
+      prompt: 'classify',
+      model: 'gemini-2.5-flash-lite',
+      jsonSchema: TRIAGE_JSON_SCHEMA,
+      fetchImpl: schemaFetch
+    });
+
+    expect(capturedHeaders['x-goog-api-key']).toBe('gem-key-2');
+    const genCfg = capturedBody.generationConfig as Record<string, unknown>;
+    expect(genCfg.temperature).toBe(0.1);
+    expect(genCfg.responseMimeType).toBe('application/json');
+    expect(genCfg.responseSchema).toEqual(cleaned);
+
+    const notFoundFetch = vi.fn(async () => new Response('Model not found', { status: 404 })) as unknown as typeof fetch;
+    await expect(
+      executeLlmPrompt({
+        config: {
+          ...DEFAULT_LLM_CONFIG,
+          mode: 'direct_api',
+          vendor: 'gemini',
+          apiKey: 'gem-key-2'
+        },
+        prompt: 'hi',
+        model: 'gemini-unknown-model',
+        fetchImpl: notFoundFetch
+      })
+    ).rejects.toThrow(/Test Key & Load Models.*gemini-2\.5-flash-lite/);
+  });
+
+  it('discovers available Gemini models via fetchAvailableProviderModels', async () => {
+    let requestedUrl = '';
+    let requestedHeaders: Record<string, string> = {};
+    const listFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(url);
+      requestedHeaders = (init?.headers as Record<string, string>) || {};
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-1.5-pro', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/imagen-3.0-generate', supportedGenerationMethods: ['generateContent'] }
+          ]
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const result = await fetchAvailableProviderModels(
+      {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-list-key'
+      },
+      listFetch
+    );
+
+    expect(result.ok).toBe(true);
+    expect(requestedUrl).toContain('/v1beta/models?pageSize=100&key=gem-list-key');
+    expect(requestedHeaders['x-goog-api-key']).toBe('gem-list-key');
+    expect(result.models).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemini-1.5-pro'
+    ]);
+    expect(result.triageModel).toBe('gemini-2.5-flash-lite');
+    expect(result.synthesisModel).toBe('gemini-2.5-flash');
+
+    const missingKeyResult = await fetchAvailableProviderModels({
+      ...DEFAULT_LLM_CONFIG,
+      mode: 'direct_api',
+      vendor: 'gemini',
+      apiKey: ''
+    });
+    expect(missingKeyResult.ok).toBe(false);
+    expect(missingKeyResult.models).toEqual(DIRECT_API_VENDOR_MODELS.gemini.presets);
+  });
+
+  it('retries on HTTP 429 rate-limit responses and succeeds', async () => {
+    let attempts = 0;
+    const retryFetch = vi.fn(async () => {
+      attempts++;
+      if (attempts < 3) {
+        return new Response('Rate limited', {
+          status: 429,
+          headers: { 'Retry-After': '1' }
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'recovered after 429' }] } }]
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const output = await executeLlmPrompt({
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-retry-key'
+      },
+      prompt: 'hi',
+      model: 'gemini-2.5-flash',
+      fetchImpl: retryFetch,
+      maxRetries: 2,
+      retryBaseDelayMs: 1
+    });
+
+    expect(attempts).toBe(3);
+    expect(output).toBe('recovered after 429');
+  });
+
+  it('invokes onBatchComplete per Stage 1 Triage batch with balanced accounting', async () => {
+    const base = createEmptyInvestigation({
+      id: 'inv_batch_cb',
+      title: 'Multi-Batch Callback Test',
+      brief: {
+        goal: 'Verify incremental batch checkpointing',
+        keywords: ['audit'],
+        participants: parseParticipantsInput('Arthur Pendelton <arthur@example.com> | Principal'),
+        participantMode: 'spotlight'
+      }
+    });
+
+    const rawInputs = Array.from({ length: 22 }, (_, i) => ({
+      conversationId: `conv_b_${i + 1}`,
+      subject: `Audit Notice ${i + 1}`,
+      matchedKeywords: ['audit'],
+      readingPaneText: `From: Arthur Pendelton <arthur@example.com>\nSent: 2026-11-20\nAudit review item ${i + 1}.`
+    }));
+    rawInputs.push({
+      conversationId: 'conv_noise_batch',
+      subject: 'Your DPD parcel is arriving',
+      matchedKeywords: ['audit'],
+      readingPaneText: 'From: noreply@dpd.example.com\nYour parcel audit tracking update.'
+    });
+
+    const { investigation } = preParseAndMergeSweep(base, rawInputs);
+
+    let callIdx = 0;
+    const batchFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      callIdx++;
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      const promptText = parsedBody.contents?.[0]?.parts?.[0]?.text || '';
+      if (callIdx <= 2) {
+        const keys = Array.from(promptText.matchAll(/THREAD_KEY:\s*(conv_b_\d+)/g)).map((m) => m[1]);
+        const verdicts = keys.map((key, idx) => ({
+          key,
+          classification: idx % 5 === 0 ? 'BOILERPLATE_NOISE' : 'DIRECT_EVIDENCE',
+          channelGroup: 'Principal',
+          oneLineSummary: `Summary for ${key}`,
+          verbatimQuote: `Audit review item for ${key}`,
+          complianceTerms: ['Audit']
+        }));
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ verdicts }) }] } }]
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: [
+                      '## Executive Purpose',
+                      'Checkpointed multi-batch investigation.',
+                      '',
+                      '## Thematic Findings',
+                      '### Theme 1: Audit Reviews',
+                      '- [conv_b_2] | 2026-11-20 | Audit Notice 2 | Arthur Pendelton | Summary for conv_b_2 | "Audit review item 2"'
+                    ].join('\n')
+                  }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const checkpoints: Array<{ triagedCount: number; unclassifiedCount: number; isBalanced: boolean }> = [];
+    const result = await runInvestigationTriageAndSynthesis({
+      investigation,
+      config: {
+        ...DEFAULT_LLM_CONFIG,
+        mode: 'direct_api',
+        vendor: 'gemini',
+        apiKey: 'gem-batch-key',
+        triageModel: 'gemini-3.8-flash-low',
+        synthesisModel: 'gemini-4-argon-high'
+      },
+      fetchImpl: batchFetch,
+      retryBaseDelayMs: 1,
+      onBatchComplete: (partialInv, accounting) => {
+        checkpoints.push({
+          triagedCount: Object.keys(partialInv.triageVerdicts).length,
+          unclassifiedCount: accounting.unclassifiedCount,
+          isBalanced: accounting.isBalanced
+        });
+      }
+    });
+
+    expect(checkpoints).toHaveLength(2);
+    expect(checkpoints[0]).toEqual({ triagedCount: 20, unclassifiedCount: 2, isBalanced: true });
+    expect(checkpoints[1]).toEqual({ triagedCount: 22, unclassifiedCount: 0, isBalanced: true });
+    expect(result.accounting.isBalanced).toBe(true);
+    expect(result.accounting.totalUniqueThreads).toBe(23);
+    expect(result.accounting.unclassifiedCount).toBe(0);
   });
 });
 
