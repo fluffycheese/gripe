@@ -21,13 +21,23 @@
 
 ## 📖 Why GRIPE Exists
 
-If you have ever tried to pull an audit-grade timeline out of a corporate Microsoft 365 Outlook Web mailbox, you hit three walls immediately:
+### The Problem: Piecing Together an Email Timeline Takes Days
 
-- **Microsoft Graph API & Purview eDiscovery** are locked behind Entra ID Global Admin consent. Normal IT leads, compliance reviewers, and engineers working inside an authenticated browser session cannot simply query their own investigation history via Graph API scripts.
-- **Single-email summarizer extensions** (`outlook-email-summarizer`, `inbox-triage-extension`) only read one open email at a time. They cannot run a 20-keyword historical **Sweep**, deduplicate overlapping hits, build a `From:` / `To:` / `Cc:` **Attribution Matrix**, or prove 100% accounting across 400+ threads.
-- **Raw DevTools console scripts** capture the threads, but leave you with 1.5 MB+ of repeated quoted reply chains, corporate GDPR/confidentiality footers, parcel courier alerts, and quarantine digests. Dumping raw exports straight into an LLM burns tens of thousands of tokens, triggers truncation, and loses track of excluded threads.
+When an incident, dispute, compliance audit, or project review happens, the truth is almost always buried across hundreds of Outlook Web email threads. Getting a clear, defensible answer to *"what happened, and who knew what when?"* usually hits four walls:
 
-**GRIPE bridges that gap directly inside your browser.** It pairs a Manifest V3 **Side Panel** controller and passive `world: "MAIN"` Outlook Web interceptor with a pure TypeScript Stage 0 pre-parser that deduplicates threads, strips noise deterministically at zero token cost, tracks every **Participant** (`From:`, `To:`, `Cc:`, body mentions), runs low-cost batched **Triage**, and renders print-ready A4 **Executive Briefings** and exhaustive **Technical Dossiers**.
+- **Manual searching is slow and exhausting**: Running dozens of keyword searches by hand, opening hundreds of conversations one by one, and logging dates and senders into a spreadsheet takes days - and it is easy to miss critical replies.
+- **Enterprise compliance tools are locked behind central IT**: Built-in Microsoft 365 eDiscovery and Graph API tools require Global Admin permissions that managers, engineers, and reviewers cannot access for everyday investigations.
+- **Standard AI email plugins only read one open email at a time**: Most browser extensions only summarize the single thread on your screen. They cannot search across a whole mailbox, deduplicate overlapping results, or connect facts across 400+ conversations.
+- **Pasting raw emails straight into AI hits limits and loses accuracy**: Corporate threads are packed with repeated reply chains, legal/GDPR footers, and automated noise (courier updates, calendar invites, quarantine digests). Feeding raw exports directly into an AI wastes token budgets, hits context limits, and leaves no audit trail of what was left out.
+
+### How GRIPE Resolves It
+
+**GRIPE turns your regular logged-in Outlook Web tab into an automated email investigation workspace - with zero IT admin setup required:**
+
+1. **Automated Multi-Keyword Sweeps**: Define your case goals, search terms, and people of interest in an **Investigation Brief**. GRIPE's browser **Side Panel** automatically runs each search **Sweep** in Outlook Web and collects the full conversation history (**Thread Capture**), with pause/resume and incremental updates.
+2. **Instant Noise Cleanup & 100% Accounting**: Before any AI touches the data, GRIPE automatically merges duplicate hits across keywords, strips repetitive legal disclaimers and signatures, logs automated system emails into a transparent **Exclusion Log**, and calculates a complete `From:` / `To:` / `Cc:` **Attribution Matrix** for every tracked **Participant**.
+3. **Focused AI Triage**: Instead of overwhelming an AI with raw mailbox clutter, GRIPE runs structured **Triage** to separate routine boilerplate from **Substantive Evidence**.
+4. **Two Print-Ready Reports**: GRIPE compiles the verified evidence into two formatted, A4 print-ready documents: a concise **Executive Briefing** for leadership and a comprehensive, evidence-referenced **Technical Dossier** (plus optional **Zero-Login Prompt Handoff** if you prefer to paste the cleaned evidence bundle into your own ChatGPT, Claude, or Antigravity web chat).
 
 ### How GRIPE Compares
 
