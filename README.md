@@ -80,10 +80,11 @@ GRIPE runs identically on **Brave**, **Chromium**, and **Google Chrome** across 
 | **Chromium** | `chrome://extensions` | `~/.local/share/gripe/dist` | `%LOCALAPPDATA%\GRIPE\dist` |
 | **Google Chrome** | `chrome://extensions` | `~/.local/share/gripe/dist` | `%LOCALAPPDATA%\GRIPE\dist` |
 
-Copy the built `dist/` folder into the permanent directory:
+Install dependencies, build the extension bundle, and copy the built `dist/` folder into the permanent directory:
 
 **Linux (NixOS, Arch, Debian):**
 ```bash
+npm install
 npm run build
 mkdir -p ~/.local/share/gripe
 rm -rf ~/.local/share/gripe/dist
@@ -92,6 +93,7 @@ cp -r dist ~/.local/share/gripe/dist
 
 **Windows (PowerShell):**
 ```powershell
+npm install
 npm run build
 $TargetDir = Join-Path $env:LOCALAPPDATA "GRIPE\dist"
 New-Item -ItemType Directory -Force -Path (Split-Path $TargetDir) | Out-Null
